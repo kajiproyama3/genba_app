@@ -1,0 +1,655 @@
+import 'package:flutter/material.dart';
+import 'package:intl/intl.dart';
+import 'package:supabase_flutter/supabase_flutter.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:uuid/uuid.dart';
+import 'package:http/http.dart' as http;
+import 'package:flutter/foundation.dart' show kIsWeb;
+import 'package:file_picker/file_picker.dart';
+import 'package:url_launcher/url_launcher.dart';
+import 'dart:convert';
+
+class AddRepairPage extends StatefulWidget {
+  final Map<String, dynamic> siteData;
+
+  const AddRepairPage({
+    super.key,
+    required this.siteData,
+  });
+
+  @override
+  State<AddRepairPage> createState() => _AddRepairPageState();
+}
+
+class _AddRepairPageState extends State<AddRepairPage> {
+  static const int maxFileSizeMB = 20;
+
+  final _supabase = Supabase.instance.client;
+
+  late String _siteName;
+  int? _nextSeq;
+
+  DateTime _contactDate = DateTime.now();
+  DateTime? _preferredDate;
+  bool _isFast = false;
+
+  bool _isExchange = false; // 交換
+  bool _isRepair = false;   // 現場修理
+  bool _isReturn = false;   // 返却
+
+  late TextEditingController _itemController;
+  late TextEditingController _placeController;
+
+  PlatformFile? _selectedFile;
+  bool _isLoading = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _siteName = widget.siteData['site'] ?? widget.siteData['name'] ?? '';
+    _itemController = TextEditingController();
+    _placeController = TextEditingController();
+
+    _fetchNextSeq();
+  }
+
+  // ★ 現場ごとの最新連番の取得（sitesテーブルの repair_seq を参照）
+  Future<void> _fetchNextSeq() async {
+    try {
+      final res = await _supabase
+          .from('sites')
+          .select('repair_seq')
+          .eq('name', _siteName)
+          .maybeSingle();
+
+      int currentSeq = 0;
+      if (res != null && res['repair_seq'] != null) {
+        currentSeq = res['repair_seq'] as int;
+      }
+
+      setState(() {
+        _nextSeq = currentSeq + 1;
+      });
+    } catch (e) {
+      debugPrint('連番取得エラー: $e');
+      setState(() {
+        _nextSeq = 1;
+      });
+    }
+  }
+
+  @override
+  void dispose() {
+    _itemController.dispose();
+    _placeController.dispose();
+    super.dispose();
+  }
+
+  // ★ カレンダー選択処理（希望日未入力時の警告対応）
+  Future<void> _selectDate(BuildContext context, bool isContactDate) async {
+    final now = DateTime.now();
+
+    final DateTime minDate = isContactDate
+        ? DateTime(2020)
+        : DateTime(_contactDate.year, _contactDate.month, _contactDate.day);
+
+    DateTime initialDate = isContactDate ? _contactDate : (_preferredDate ?? _contactDate);
+    if (initialDate.isBefore(minDate)) {
+      initialDate = minDate;
+    }
+
+    final picked = await showDatePicker(
+      context: context,
+      locale: const Locale('ja', 'JP'),
+      initialDate: initialDate,
+      firstDate: minDate,
+      lastDate: DateTime(2030),
+    );
+
+    if (isContactDate) {
+      if (picked != null) {
+        setState(() {
+          _contactDate = picked;
+          if (_preferredDate != null && _preferredDate!.isBefore(DateTime(picked.year, picked.month, picked.day))) {
+            _preferredDate = null;
+          }
+        });
+      }
+      return;
+    }
+
+    if (picked == null) {
+      if (_preferredDate != null) return;
+
+      final result = await showDialog<bool>(
+        context: context,
+        barrierDismissible: false,
+        builder: (ctx) => AlertDialog(
+          content: const Text('希望日に入力がありませんが、よろしいですか'),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('いいえ（戻る）'),
+            ),
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, true),
+              child: const Text('はい'),
+            ),
+          ],
+        ),
+      );
+
+      if (result == true) {
+        setState(() => _preferredDate = null);
+      } else {
+        if (mounted) _selectDate(context, false);
+      }
+      return;
+    }
+
+    setState(() => _preferredDate = picked);
+  }
+
+  Future<String> _getOrCreateClientId() async {
+    final prefs = await SharedPreferences.getInstance();
+    String? clientId = prefs.getString('device_uuid');
+
+    if (clientId == null) {
+      clientId = 'client_${const Uuid().v4()}';
+      await prefs.setString('device_uuid', clientId);
+    }
+    return clientId;
+  }
+
+  Future<String> _getIpAddress() async {
+    try {
+      final response = await http
+          .get(Uri.parse('https://api.ipify.org?format=json'))
+          .timeout(const Duration(seconds: 3));
+      if (response.statusCode == 200) {
+        final data = jsonDecode(response.body);
+        return data['ip'] ?? 'Unknown';
+      }
+    } catch (e) {
+      debugPrint('IP取得エラー: $e');
+    }
+    return 'Unknown';
+  }
+
+  String _getUserAgent() {
+    if (kIsWeb) return 'Web Browser User';
+    return 'Windows/Native App';
+  }
+
+  Future<void> _showAttachmentDialog() async {
+    showDialog(
+      context: context,
+      builder: (ctx) {
+        return StatefulBuilder(
+          builder: (context, setDialogState) {
+            return AlertDialog(
+              title: const Text('添付ファイルの選択'),
+              content: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (_selectedFile != null) ...[
+                    ListTile(
+                      leading: const Icon(Icons.insert_drive_file, color: Colors.orange),
+                      title: Text(_selectedFile!.name, overflow: TextOverflow.ellipsis),
+                      subtitle: Text('${(_selectedFile!.size / 1024 / 1024).toStringAsFixed(2)} MB'),
+                      trailing: IconButton(
+                        icon: const Icon(Icons.delete, color: Colors.red),
+                        onPressed: () {
+                          setState(() => _selectedFile = null);
+                          setDialogState(() {});
+                        },
+                      ),
+                    ),
+                  ] else ...[
+                    const Text('添付ファイルはありません。（上限: 20MB）'),
+                  ],
+                  const SizedBox(height: 16),
+                  ElevatedButton.icon(
+                    icon: const Icon(Icons.folder_open),
+                    label: Text(_selectedFile == null ? 'ファイルを選択' : '別のファイルを選択'),
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: const Color(0xFFFF9800),
+                      foregroundColor: Colors.white,
+                    ),
+                    onPressed: () async {
+                      try {
+                        final result = await FilePicker.platform.pickFiles(withData: true);
+                        if (result != null && result.files.isNotEmpty) {
+                          final file = result.files.first;
+                          final maxBytes = maxFileSizeMB * 1024 * 1024;
+                          if (file.size > maxBytes) {
+                            if (mounted) {
+                              ScaffoldMessenger.of(context).showSnackBar(
+                                const SnackBar(content: Text('ファイルサイズが制限（20MB）を超えています')),
+                              );
+                            }
+                            return;
+                          }
+
+                          setState(() => _selectedFile = file);
+                          setDialogState(() {});
+                        }
+                      } catch (e) {
+                        if (mounted) {
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            SnackBar(content: Text('ファイル選択エラー: $e')),
+                          );
+                        }
+                      }
+                    },
+                  ),
+                ],
+              ),
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.pop(ctx),
+                  child: const Text('閉じる'),
+                ),
+              ],
+            );
+          },
+        );
+      },
+    );
+  }
+
+  Future<void> _submitData() async {
+    if (_preferredDate == null) {
+      final confirmPreferredDate = await showDialog<bool>(
+        context: context,
+        barrierDismissible: false,
+        builder: (ctx) => AlertDialog(
+          content: const Text('「希望日」の入力がありませんがよろしいですか'),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('いいえ（戻る）'),
+            ),
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, true),
+              child: const Text('はい'),
+            ),
+          ],
+        ),
+      );
+
+      if (confirmPreferredDate != true) return;
+    }
+
+    if (_itemController.text.trim().isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('品名・症状を入力してください')),
+      );
+      return;
+    }
+
+    final confirm = await showDialog<bool>(
+      context: context,
+      barrierDismissible: false,
+      builder: (ctx) => AlertDialog(
+        content: const Text('登録してよろしいですか'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('いいえ（戻る）'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('はい'),
+          ),
+        ],
+      ),
+    );
+
+    if (confirm != true) return;
+
+    setState(() => _isLoading = true);
+
+    try {
+      final dateFormat = DateFormat('yyyy-MM-dd');
+
+      final String clientId = await _getOrCreateClientId();
+      final String ipAddress = await _getIpAddress();
+      final String userAgent = _getUserAgent();
+
+      String? attachmentUrl;
+      String? attachmentName;
+
+      if (_selectedFile != null && _selectedFile!.bytes != null) {
+        final extension = _selectedFile!.name.contains('.')
+            ? _selectedFile!.name.split('.').last
+            : '';
+        final safeFileName = '${DateTime.now().millisecondsSinceEpoch}_file${extension.isNotEmpty ? '.$extension' : ''}';
+        final path = 'repairs/$safeFileName';
+
+        await _supabase.storage.from('attachments').uploadBinary(path, _selectedFile!.bytes!);
+        attachmentUrl = _supabase.storage.from('attachments').getPublicUrl(path);
+        attachmentName = _selectedFile!.name;
+      }
+
+      final insertData = {
+        'site': _siteName,
+        'site_seq': _nextSeq,
+        'contact_date': dateFormat.format(_contactDate),
+        'preferred_date': _preferredDate != null ? dateFormat.format(_preferredDate!) : null,
+        'fast': _isFast,
+        'item': _itemController.text.trim(),
+        'place': _placeController.text.trim(),
+        'is_exchange': _isExchange,
+        'is_repair': _isRepair,
+        'is_return': _isReturn,
+        'status': 1,
+        'admin_name': null,
+        'attachment_url': attachmentUrl,
+        'attachment_name': attachmentName,
+        'client_id': clientId,
+        'ip_address': ipAddress,
+        'user_agent': userAgent,
+        'created_at': DateTime.now().toUtc().toIso8601String(),
+        'updated_at': DateTime.now().toUtc().toIso8601String(),
+      };
+
+      await _supabase.from('repairs').insert(insertData);
+
+      if (_nextSeq != null) {
+        await _supabase
+            .from('sites')
+            .update({'repair_seq': _nextSeq})
+            .eq('name', _siteName);
+      }
+
+      // --- Chatwork通知（最短希望の表記を「最短希望：あり/なし」に統一） ---
+      final String fastNotice = _isFast ? '最短希望：あり' : '最短希望：なし';
+      final List<String> types = [];
+      if (_isExchange) types.add('交換');
+      if (_isRepair) types.add('現場修理');
+      if (_isReturn) types.add('返却');
+      final String typeText = types.isNotEmpty ? types.join(', ') : '未指定';
+
+      final targetSitesQuery = await _supabase
+          .from('manager_target_sites')
+          .select('manager_id, site_name')
+          .or('site_name.eq.$_siteName,site_name.eq.全現場');
+
+      List matchedManagers = [];
+      if (targetSitesQuery.isNotEmpty) {
+        final List<int> managerIds = targetSitesQuery
+            .map((row) => row['manager_id'] as int)
+            .toSet()
+            .toList();
+
+        if (managerIds.isNotEmpty) {
+          final managersRes = await _supabase
+              .from('messaging_managers')
+              .select()
+              .inFilter('id', managerIds);
+          matchedManagers = List.from(managersRes);
+        }
+      }
+
+      String chatworkMentions = "";
+      for (var mgr in matchedManagers) {
+        final cwId = mgr['chatwork_id'];
+        final mgrName = mgr['manager_name'];
+        if (cwId != null && cwId.toString().trim().isNotEmpty) {
+          chatworkMentions += "[To:$cwId]担当者（$mgrName）\n";
+        }
+      }
+
+      if (chatworkMentions.isEmpty) {
+        chatworkMentions = "[To:11546460]担当者（山本治）\n";
+      }
+
+      final String chatMessage =
+          "$chatworkMentions"
+          "[info][title]故障／交換依頼通知[/title]"
+          "現場：$_siteName\n"
+          "連番：${_nextSeq ?? ''}\n"
+          "品名・症状：${_itemController.text.trim()}\n"
+          "希望日：${_preferredDate != null ? dateFormat.format(_preferredDate!) : '未指定'}\n"
+          "区分：$typeText\n"
+          "$fastNotice\n"
+          "${_selectedFile != null ? '添付あり: $attachmentName' : ''}\n"
+          "[/info]";
+
+      // ------------------------------------------------------------
+      // 【Chatwork ルームIDの切り替え設定】
+      // 本番用 RoomID : '443889728'
+      // テスト用 RoomID : '443486810' (山本様用)
+      // ------------------------------------------------------------
+      await _supabase.functions.invoke(
+        'send-chatwork',
+        body: {
+          'roomId': '443486810', // ★テスト時は '443486810'。本番稼働時は '443889728' に書き換え
+          'apiToken': 'c0138617300d4b0765177d802d7fdc1b',
+          'message': chatMessage,
+        },
+      );
+
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('故障／交換依頼を登録しました')),
+        );
+        Navigator.pop(context, true);
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('登録エラー: $e')),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _isLoading = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final dateFormat = DateFormat('yyyy-MM-dd');
+
+    return Scaffold(
+      backgroundColor: const Color(0xFFFFF3E0),
+      appBar: PreferredSize(
+        preferredSize: const Size.fromHeight(60.0),
+        child: AppBar(
+          backgroundColor: const Color(0xFFFFB74D),
+          foregroundColor: Colors.black87,
+          elevation: 1,
+          leading: IconButton(
+            icon: const Icon(Icons.arrow_back),
+            onPressed: () => Navigator.pop(context),
+          ),
+          title: Row(
+            children: [
+              Expanded(
+                child: Text(
+                  '故障/交換依頼（$_siteName）',
+                  style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                decoration: BoxDecoration(
+                  color: Colors.white,
+                  borderRadius: BorderRadius.circular(16),
+                  border: Border.all(color: Colors.black26),
+                ),
+                child: Text(
+                  '連番: ${_nextSeq ?? '-'}',
+                  style: const TextStyle(fontSize: 14, fontWeight: FontWeight.bold),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+      body: _isLoading
+          ? const Center(child: CircularProgressIndicator())
+          : SingleChildScrollView(
+              padding: const EdgeInsets.all(16.0),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Text('連絡日', style: TextStyle(fontSize: 14, color: Colors.black87, fontWeight: FontWeight.bold)),
+                  const SizedBox(height: 4),
+                  InkWell(
+                    onTap: () => _selectDate(context, true),
+                    child: Container(
+                      width: double.infinity,
+                      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+                      decoration: BoxDecoration(
+                        color: Colors.white.withOpacity(0.9),
+                        borderRadius: BorderRadius.circular(20),
+                        border: Border.all(color: Colors.black26),
+                      ),
+                      child: Text(
+                        '連絡日 : ${dateFormat.format(_contactDate)}',
+                        style: const TextStyle(fontSize: 15, color: Colors.purple),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 16),
+
+                  const Text('希望日', style: TextStyle(fontSize: 14, color: Colors.black87, fontWeight: FontWeight.bold)),
+                  const SizedBox(height: 4),
+                  InkWell(
+                    onTap: () => _selectDate(context, false),
+                    child: Container(
+                      width: double.infinity,
+                      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+                      decoration: BoxDecoration(
+                        color: Colors.white.withOpacity(0.9),
+                        borderRadius: BorderRadius.circular(20),
+                        border: Border.all(color: Colors.black26),
+                      ),
+                      child: Text(
+                        _preferredDate != null
+                            ? '希望日 : ${dateFormat.format(_preferredDate!)}'
+                            : '希望日を選択',
+                        style: TextStyle(
+                          fontSize: 15,
+                          color: _preferredDate != null ? Colors.purple : Colors.purple.shade300,
+                        ),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 16),
+
+                  Row(
+                    children: [
+                      const Text('最短希望', style: TextStyle(fontSize: 15, fontWeight: FontWeight.bold)),
+                      const SizedBox(width: 8),
+                      Checkbox(
+                        value: _isFast,
+                        onChanged: (v) => setState(() => _isFast = v ?? false),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 12),
+
+                  const Text('品名・症状', style: TextStyle(fontSize: 14, color: Colors.black87, fontWeight: FontWeight.bold)),
+                  const SizedBox(height: 4),
+                  TextField(
+                    controller: _itemController,
+                    maxLines: 3,
+                    keyboardType: TextInputType.multiline,
+                    decoration: InputDecoration(
+                      fillColor: Colors.white,
+                      filled: true,
+                      hintText: "例：セーバーソーが動かないので交換下さい",
+                      suffixIcon: const Icon(Icons.mic, color: Colors.grey),
+                      border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+                    ),
+                  ),
+                  const SizedBox(height: 16),
+
+                  const Text('場所', style: TextStyle(fontSize: 14, color: Colors.black87, fontWeight: FontWeight.bold)),
+                  const SizedBox(height: 4),
+                  TextField(
+                    controller: _placeController,
+                    decoration: InputDecoration(
+                      fillColor: Colors.white,
+                      filled: true,
+                      isDense: true,
+                      contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+                      hintText: "例：尼崎",
+                      border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+                    ),
+                  ),
+                  const SizedBox(height: 20),
+
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceAround,
+                    children: [
+                      _buildOptionCheckbox('交換', _isExchange, (v) => setState(() => _isExchange = v)),
+                      _buildOptionCheckbox('現場修理', _isRepair, (v) => setState(() => _isRepair = v)),
+                      _buildOptionCheckbox('返却', _isReturn, (v) => setState(() => _isReturn = v)),
+                    ],
+                  ),
+                  const SizedBox(height: 20),
+
+                  Row(
+                    children: [
+                      ElevatedButton.icon(
+                        onPressed: _showAttachmentDialog,
+                        icon: const Icon(Icons.attach_file, size: 18),
+                        label: const Text('添付'),
+                        style: ElevatedButton.styleFrom(
+                          backgroundColor: Colors.white,
+                          foregroundColor: Colors.black87,
+                          side: const BorderSide(color: Colors.black38),
+                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+                        ),
+                      ),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Text(
+                          _selectedFile != null ? '添付: ${_selectedFile!.name}' : '添付ファイルなし',
+                          style: const TextStyle(fontSize: 13, color: Colors.black87),
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 28),
+
+                  SizedBox(
+                    width: double.infinity,
+                    height: 50,
+                    child: ElevatedButton(
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: const Color(0xFFFFE082),
+                        foregroundColor: Colors.black87,
+                        side: const BorderSide(color: Colors.purple, width: 1.5),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(25),
+                        ),
+                      ),
+                      onPressed: _submitData,
+                      child: const Text('登 録', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+    );
+  }
+
+  Widget _buildOptionCheckbox(String label, bool value, ValueChanged<bool> onChanged) {
+    return Column(
+      children: [
+        Text(label, style: const TextStyle(fontSize: 14, fontWeight: FontWeight.bold)),
+        Checkbox(
+          value: value,
+          onChanged: (v) => onChanged(v ?? false),
+        ),
+      ],
+    );
+  }
+}
