@@ -4,7 +4,7 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:uuid/uuid.dart';
 import 'package:http/http.dart' as http;
-import 'package:flutter/foundation.dart' show kIsWeb;
+import 'package:flutter/foundation.dart' show kIsWeb, defaultTargetPlatform, TargetPlatform;
 import 'package:file_picker/file_picker.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'dart:convert';
@@ -12,12 +12,12 @@ import 'admin_session.dart';
 
 class EditReturnPage extends StatefulWidget {
   final Map<String, dynamic> returnData;
-  final bool isManager; // ★ 管理者画面（true）か利用者画面（false）かを判定するフラグ
+  final bool isManager;
 
   const EditReturnPage({
     super.key,
     required this.returnData,
-    this.isManager = true, // デフォルトは管理者画面
+    this.isManager = true,
   });
 
   @override
@@ -48,6 +48,7 @@ class _EditReturnPageState extends State<EditReturnPage> {
 
   String? _existingAttachmentUrl;
   String? _existingAttachmentName;
+  bool _removeExistingAttachment = false;
   PlatformFile? _newSelectedFile;
 
   bool _isLoading = false;
@@ -77,6 +78,24 @@ class _EditReturnPageState extends State<EditReturnPage> {
     _existingAttachmentName = data['attachment_name'];
 
     _checkInitialData();
+  }
+
+  bool _isMobileDevice(BuildContext context) {
+    final isMobilePlatform = defaultTargetPlatform == TargetPlatform.iOS ||
+        defaultTargetPlatform == TargetPlatform.android;
+    final isNarrowScreen = MediaQuery.of(context).size.width < 600;
+    return isMobilePlatform || isNarrowScreen;
+  }
+
+  bool _isPreviewable(String fileName) {
+    final lower = fileName.toLowerCase();
+    return lower.endsWith('.pdf') ||
+        lower.endsWith('.jpg') ||
+        lower.endsWith('.jpeg') ||
+        lower.endsWith('.png') ||
+        lower.endsWith('.gif') ||
+        lower.endsWith('.webp') ||
+        lower.endsWith('.txt');
   }
 
   Future<void> _checkInitialData() async {
@@ -227,96 +246,200 @@ class _EditReturnPageState extends State<EditReturnPage> {
     return 'Windows/Native App';
   }
 
-  Future<void> _openAttachment(String url, String fileName) async {
-    try {
-      final uri = Uri.parse(url).replace(queryParameters: {
-        'download': fileName,
-      });
+  Future<void> _previewAttachment(String url, String fileName) async {
+    if (!_isPreviewable(fileName)) {
+      if (mounted) {
+        await showDialog(
+          context: context,
+          builder: (ctx) => AlertDialog(
+            title: const Text('プレビュー'),
+            content: const Text('プレビュー出来ません。ダウンロードしてからご利用ください'),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(ctx),
+                child: const Text('OK'),
+              ),
+            ],
+          ),
+        );
+      }
+      return;
+    }
 
+    try {
+      final uri = Uri.parse(url);
       if (await canLaunchUrl(uri)) {
         await launchUrl(uri, mode: LaunchMode.externalApplication);
-      } else {
-        if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(content: Text('ファイルを開くことができませんでした。端末の設定をご確認ください。')),
-          );
-        }
       }
+    } catch (e) {
+      debugPrint('プレビュー例外: $e');
+    }
+  }
+
+  Future<void> _downloadAttachment(String url, String fileName) async {
+    try {
+      final baseUri = Uri.parse(url);
+      final newParams = Map<String, String>.from(baseUri.queryParameters);
+      newParams['download'] = fileName;
+      final downloadUri = baseUri.replace(queryParameters: newParams);
+
+      await launchUrl(downloadUri, mode: LaunchMode.externalApplication);
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('ファイルのダウンロードに失敗しました: $e\n端末の空き容量をお確かめください。')),
+          SnackBar(content: Text('ダウンロードエラー: $e')),
         );
       }
     }
   }
 
   Future<void> _showAttachmentDialog() async {
+    final bool isMobile = _isMobileDevice(context);
+
     showDialog(
       context: context,
       builder: (ctx) {
         return StatefulBuilder(
           builder: (context, setDialogState) {
+            final bool hasExisting = _existingAttachmentUrl != null &&
+                _existingAttachmentUrl!.isNotEmpty &&
+                !_removeExistingAttachment;
+            final bool hasAnyFile = _newSelectedFile != null || hasExisting;
+
             return AlertDialog(
-              title: const Text('添付ファイルの変更'),
+              title: const Text('ファイルの添付'),
               content: Column(
                 mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   if (_newSelectedFile != null) ...[
-                    ListTile(
-                      leading: const Icon(Icons.insert_drive_file, color: Colors.red),
-                      title: Text('新規: ${_newSelectedFile!.name}', overflow: TextOverflow.ellipsis),
-                      subtitle: Text('${(_newSelectedFile!.size / 1024 / 1024).toStringAsFixed(2)} MB'),
-                      trailing: IconButton(
-                        icon: const Icon(Icons.delete, color: Colors.red),
-                        onPressed: () {
-                          setState(() => _newSelectedFile = null);
-                          setDialogState(() {});
-                        },
-                      ),
+                    Row(
+                      children: [
+                        const Icon(Icons.insert_drive_file, color: Colors.blue),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            _newSelectedFile!.name,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(fontSize: 13),
+                          ),
+                        ),
+                        IconButton(
+                          icon: const Icon(Icons.delete, color: Colors.red),
+                          tooltip: '削除',
+                          onPressed: () {
+                            setState(() => _newSelectedFile = null);
+                            setDialogState(() {});
+                          },
+                        ),
+                      ],
                     ),
-                  ] else if (_existingAttachmentName != null && _existingAttachmentName!.isNotEmpty) ...[
-                    ListTile(
-                      leading: const Icon(Icons.attachment, color: Colors.grey),
-                      title: Text('現在: $_existingAttachmentName', overflow: TextOverflow.ellipsis),
-                      subtitle: Text('上限: ${maxFileSizeMB}MB'),
+                    Text(
+                      '${(_newSelectedFile!.size / 1024 / 1024).toStringAsFixed(2)} MB',
+                      style: const TextStyle(fontSize: 11, color: Colors.grey),
+                    ),
+                  ] else if (hasExisting) ...[
+                    Row(
+                      children: [
+                        const Icon(Icons.insert_drive_file, color: Colors.green),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            _existingAttachmentName ?? '既存の添付ファイル',
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(fontSize: 13),
+                          ),
+                        ),
+                        IconButton(
+                          icon: const Icon(Icons.visibility, color: Color(0xFF1A73E8)),
+                          tooltip: 'プレビュー',
+                          onPressed: () => _previewAttachment(
+                            _existingAttachmentUrl!,
+                            _existingAttachmentName ?? 'preview_file',
+                          ),
+                        ),
+                        if (!isMobile)
+                          IconButton(
+                            icon: const Icon(Icons.download, color: Color(0xFF1A73E8)),
+                            tooltip: 'ダウンロード',
+                            onPressed: () => _downloadAttachment(
+                              _existingAttachmentUrl!,
+                              _existingAttachmentName ?? 'download_file',
+                            ),
+                          ),
+                        IconButton(
+                          icon: const Icon(Icons.delete, color: Colors.red),
+                          tooltip: '削除',
+                          onPressed: () {
+                            setState(() {
+                              _removeExistingAttachment = true;
+                              _existingAttachmentUrl = null;
+                              _existingAttachmentName = null;
+                            });
+                            setDialogState(() {});
+                          },
+                        ),
+                      ],
                     ),
                   ] else ...[
-                    Text('添付ファイルはありません。（上限: ${maxFileSizeMB}MB）'),
+                    const Text(
+                      'ファイルが選択されていません',
+                      style: TextStyle(fontSize: 13, color: Colors.black54),
+                    ),
                   ],
                   const SizedBox(height: 16),
-                  ElevatedButton.icon(
-                    icon: const Icon(Icons.folder_open),
-                    label: Text(_newSelectedFile == null ? 'ファイルを選択して差し替え' : '別のファイルを選択'),
-                    onPressed: () async {
-                      try {
-                        final result = await FilePicker.platform.pickFiles(withData: true);
-                        if (result != null && result.files.isNotEmpty) {
-                          final file = result.files.first;
-                          final maxBytes = maxFileSizeMB * 1024 * 1024;
-                          if (file.size > maxBytes) {
-                            if (mounted) {
-                              ScaffoldMessenger.of(context).showSnackBar(
-                                SnackBar(content: Text('ファイルサイズが制限（${maxFileSizeMB}MB）を超えています')),
-                              );
+                  Center(
+                    child: ElevatedButton.icon(
+                      icon: const Icon(Icons.attach_file, size: 16),
+                      label: Text(hasAnyFile ? '変更' : 'ファイルを選択'),
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: Colors.white,
+                        foregroundColor: const Color(0xFF1A73E8),
+                        side: const BorderSide(color: Color(0xFF1A73E8)),
+                      ),
+                      onPressed: () async {
+                        try {
+                          final result = await FilePicker.platform.pickFiles(withData: true);
+                          if (result != null && result.files.isNotEmpty) {
+                            final file = result.files.first;
+                            final maxBytes = maxFileSizeMB * 1024 * 1024;
+                            if (file.size > maxBytes) {
+                              if (context.mounted) {
+                                await showDialog(
+                                  context: context,
+                                  builder: (errCtx) => AlertDialog(
+                                    title: const Text('エラー'),
+                                    content: const Text('20MBを超えるファイルは添付出来ません'),
+                                    actions: [
+                                      TextButton(
+                                        onPressed: () => Navigator.pop(errCtx),
+                                        child: const Text('OK'),
+                                      ),
+                                    ],
+                                  ),
+                                );
+                              }
+                              return;
                             }
-                            return;
-                          }
 
-                          setState(() {
-                            _newSelectedFile = file;
-                          });
-                          setDialogState(() {});
+                            setState(() {
+                              _newSelectedFile = file;
+                              _removeExistingAttachment = false;
+                            });
+                            setDialogState(() {});
+                          }
+                        } catch (e) {
+                          if (mounted) {
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              SnackBar(content: Text('ファイル選択エラー: $e')),
+                            );
+                          }
                         }
-                      } catch (e) {
-                        if (mounted) {
-                          ScaffoldMessenger.of(context).showSnackBar(
-                            SnackBar(content: Text('ファイル選択エラー: $e')),
-                          );
-                        }
-                      }
-                    },
+                      },
+                    ),
                   ),
+                  const SizedBox(height: 8),
+                  Text('※上限: ${maxFileSizeMB}MB', style: const TextStyle(fontSize: 11, color: Colors.grey)),
                 ],
               ),
               actions: [
@@ -404,7 +527,6 @@ class _EditReturnPageState extends State<EditReturnPage> {
           chatworkMentions = "[To:11546460]返却担当者（山本治）\n";
         }
 
-        // ★ キャンセル通知に「最短希望」情報を付加（あり/なし統一）
         final String notificationBody =
             "現場：$_siteName\n"
             "連番：$displaySeq\n"
@@ -418,15 +540,10 @@ class _EditReturnPageState extends State<EditReturnPage> {
             "$notificationBody"
             "[/info]";
 
-        // ------------------------------------------------------------
-        // 【Chatwork ルームIDの切り替え設定】
-        // 本番用 RoomID : '443889728'
-        // テスト用 RoomID : '443486810' (山本様用)
-        // ------------------------------------------------------------
         await _supabase.functions.invoke(
           'send-chatwork',
           body: {
-            'roomId': '443486810', // ★テスト時は '443486810'。本番稼働時は '443889728' に書き換え
+            'roomId': '443486810',
             'apiToken': 'c0138617300d4b0765177d802d7fdc1b',
             'message': chatMessage,
           },
@@ -498,6 +615,11 @@ class _EditReturnPageState extends State<EditReturnPage> {
 
       String? attachmentUrl = _existingAttachmentUrl;
       String? attachmentName = _existingAttachmentName;
+
+      if (_removeExistingAttachment) {
+        attachmentUrl = null;
+        attachmentName = null;
+      }
 
       if (_newSelectedFile != null && _newSelectedFile!.bytes != null) {
         final extension = _newSelectedFile!.name.contains('.')
@@ -572,7 +694,6 @@ class _EditReturnPageState extends State<EditReturnPage> {
           chatworkMentions = "[To:11546460]返却担当者（山本治）\n";
         }
 
-        // ★ 編集通知に「最短希望」情報を付加（あり/なし統一）
         final String notificationBody =
             "現場：$_siteName\n"
             "連番：$displaySeq\n"
@@ -587,15 +708,10 @@ class _EditReturnPageState extends State<EditReturnPage> {
             "$notificationBody"
             "[/info]";
 
-        // ------------------------------------------------------------
-        // 【Chatwork ルームIDの切り替え設定】
-        // 本番用 RoomID : '443889728'
-        // テスト用 RoomID : '443486810' (山本様用)
-        // ------------------------------------------------------------
         await _supabase.functions.invoke(
           'send-chatwork',
           body: {
-            'roomId': '443486810', // ★テスト時は '443486810'。本番稼働時は '443889728' に書き換え
+            'roomId': '443486810',
             'apiToken': 'c0138617300d4b0765177d802d7fdc1b',
             'message': chatMessage,
           },
@@ -655,6 +771,11 @@ class _EditReturnPageState extends State<EditReturnPage> {
   @override
   Widget build(BuildContext context) {
     final dateFormat = DateFormat('yyyy-MM-dd');
+    final bool isMobile = _isMobileDevice(context);
+    final bool hasExisting = _existingAttachmentUrl != null &&
+        _existingAttachmentUrl!.isNotEmpty &&
+        !_removeExistingAttachment;
+    final bool hasAnyFile = _newSelectedFile != null || hasExisting;
 
     return Scaffold(
       backgroundColor: const Color(0xFFFFEBEE),
@@ -838,47 +959,57 @@ class _EditReturnPageState extends State<EditReturnPage> {
                     decoration: BoxDecoration(
                       color: Colors.white,
                       borderRadius: BorderRadius.circular(8),
-                      border: Border.all(color: Colors.black26),
+                      border: Border.all(color: Colors.grey.shade400),
                     ),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
+                    child: Row(
                       children: [
-                        const Text('添付ファイル', style: TextStyle(fontSize: 14, fontWeight: FontWeight.bold)),
-                        const SizedBox(height: 8),
-                        Row(
-                          children: [
-                            Expanded(
-                              child: Text(
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              const Text('添付ファイル', style: TextStyle(fontSize: 13, fontWeight: FontWeight.bold)),
+                              const SizedBox(height: 4),
+                              Text(
                                 _newSelectedFile != null
-                                    ? '新規選択: ${_newSelectedFile!.name}'
-                                    : (_existingAttachmentName != null && _existingAttachmentName!.isNotEmpty
-                                        ? '添付済: $_existingAttachmentName'
+                                    ? '選択中: ${_newSelectedFile!.name}'
+                                    : (hasExisting
+                                        ? '添付済: ${_existingAttachmentName ?? "ファイル"}'
                                         : '添付ファイルなし'),
-                                style: const TextStyle(fontSize: 13),
+                                style: const TextStyle(fontSize: 13, color: Colors.black54),
                                 overflow: TextOverflow.ellipsis,
                               ),
-                            ),
-                            if (_existingAttachmentUrl != null && _existingAttachmentUrl!.isNotEmpty && _newSelectedFile == null) ...[
-                              IconButton(
-                                icon: const Icon(Icons.open_in_new, color: Color(0xFFD32F2F)),
-                                tooltip: 'ファイルを開く/ダウンロード',
-                                onPressed: () => _openAttachment(
-                                  _existingAttachmentUrl!,
-                                  _existingAttachmentName ?? 'download_file',
-                                ),
-                              ),
                             ],
-                            ElevatedButton.icon(
-                              onPressed: _showAttachmentDialog,
-                              icon: const Icon(Icons.attach_file, size: 16),
-                              label: Text(_existingAttachmentName != null ? '変更' : '添付'),
-                              style: ElevatedButton.styleFrom(
-                                backgroundColor: Colors.white,
-                                foregroundColor: const Color(0xFFD32F2F),
-                                side: const BorderSide(color: Color(0xFFD32F2F)),
+                          ),
+                        ),
+                        if (hasExisting && _newSelectedFile == null) ...[
+                          IconButton(
+                            icon: const Icon(Icons.visibility, color: Color(0xFF1A73E8)),
+                            tooltip: 'プレビュー',
+                            onPressed: () => _previewAttachment(
+                              _existingAttachmentUrl!,
+                              _existingAttachmentName ?? 'preview_file',
+                            ),
+                          ),
+                          if (!isMobile)
+                            IconButton(
+                              icon: const Icon(Icons.download, color: Color(0xFF1A73E8)),
+                              tooltip: 'ダウンロード',
+                              onPressed: () => _downloadAttachment(
+                                _existingAttachmentUrl!,
+                                _existingAttachmentName ?? 'download_file',
                               ),
                             ),
-                          ],
+                        ],
+                        const SizedBox(width: 4),
+                        ElevatedButton.icon(
+                          onPressed: _showAttachmentDialog,
+                          icon: const Icon(Icons.attach_file, size: 16),
+                          label: Text(hasAnyFile ? '変更' : '添付'),
+                          style: ElevatedButton.styleFrom(
+                            backgroundColor: Colors.white,
+                            foregroundColor: const Color(0xFF1A73E8),
+                            side: const BorderSide(color: Color(0xFF1A73E8)),
+                          ),
                         ),
                       ],
                     ),

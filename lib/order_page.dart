@@ -403,9 +403,19 @@ class _OrderPageState extends State<OrderPage> {
                           final file = result.files.first;
                           final maxBytes = maxFileSizeMB * 1024 * 1024;
                           if (file.size > maxBytes) {
-                            if (mounted) {
-                              ScaffoldMessenger.of(context).showSnackBar(
-                                SnackBar(content: Text('ファイルサイズが制限（${maxFileSizeMB}MB）を超えています')),
+                            if (context.mounted) {
+                              showDialog(
+                                context: context,
+                                builder: (errCtx) => AlertDialog(
+                                  title: const Text('エラー'),
+                                  content: const Text('20MBを超えるファイルは添付出来ません'),
+                                  actions: [
+                                    TextButton(
+                                      onPressed: () => Navigator.pop(errCtx),
+                                      child: const Text('OK'),
+                                    ),
+                                  ],
+                                ),
                               );
                             }
                             return;
