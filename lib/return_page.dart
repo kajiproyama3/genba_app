@@ -38,6 +38,10 @@ class _ReturnPageState extends State<ReturnPage> {
   bool isHamacho = false;
   bool isTaisho = false;
 
+  // 返却希望時間帯・時刻指定
+  final Set<String> selectedTimeOptions = {};
+  late final TextEditingController timeTextController;
+
   late final TextEditingController itemController;
   late final TextEditingController placeController;
 
@@ -53,6 +57,7 @@ class _ReturnPageState extends State<ReturnPage> {
     contactDate = DateTime.now();
     itemController = TextEditingController();
     placeController = TextEditingController();
+    timeTextController = TextEditingController();
 
     itemFocusNode.addListener(_onFocusChange);
 
@@ -105,6 +110,7 @@ class _ReturnPageState extends State<ReturnPage> {
     itemFocusNode.removeListener(_onFocusChange);
     itemController.dispose();
     placeController.dispose();
+    timeTextController.dispose();
     itemFocusNode.dispose();
     super.dispose();
   }
@@ -141,6 +147,69 @@ class _ReturnPageState extends State<ReturnPage> {
     }
     return 'Windows/Native App';
   }
+
+  String _normalizeFullWidthDigits(String input) {
+    const fullWidth = '０１２３４５６７８９：';
+    const halfWidth = '0123456789:';
+    final buffer = StringBuffer();
+    for (int i = 0; i < input.length; i++) {
+      final ch = input[i];
+      final idx = fullWidth.indexOf(ch);
+      buffer.write(idx >= 0 ? halfWidth[idx] : ch);
+    }
+    return buffer.toString();
+  }
+
+  /// 時刻（時: 00-23, 分: 00-59）の妥当性を検証する。
+  /// 有効な場合は整形済み 'HH:mm' を返し、不正な場合は null を返す。
+  String? _validateAndFormatTime(String rawTime) {
+    final normalized = _normalizeFullWidthDigits(rawTime.trim());
+    if (normalized.isEmpty) return null;
+
+    int? hour;
+    int? minute;
+
+    if (normalized.contains(':')) {
+      final parts = normalized.split(':');
+      if (parts.length != 2) return null;
+      if (!RegExp(r'^\d{1,2}$').hasMatch(parts[0]) || !RegExp(r'^\d{2}$').hasMatch(parts[1])) {
+        return null;
+      }
+      hour = int.tryParse(parts[0]);
+      minute = int.tryParse(parts[1]);
+    } else {
+      final digits = normalized.replaceAll(RegExp(r'[^\d]'), '');
+      if (digits.length == 3) {
+        hour = int.tryParse(digits.substring(0, 1));
+        minute = int.tryParse(digits.substring(1, 3));
+      } else if (digits.length == 4) {
+        hour = int.tryParse(digits.substring(0, 2));
+        minute = int.tryParse(digits.substring(2, 4));
+      } else {
+        return null;
+      }
+    }
+
+    if (hour == null || minute == null) return null;
+    if (hour < 0 || hour > 23 || minute < 0 || minute > 59) return null;
+
+    final hh = hour.toString().padLeft(2, '0');
+    final mm = minute.toString().padLeft(2, '0');
+    return '$hh:$mm';
+  }
+
+  void _toggleTimeOption(String label) {
+    setState(() {
+      if (selectedTimeOptions.contains(label)) {
+        selectedTimeOptions.remove(label);
+        if (label == '時刻指定') timeTextController.clear();
+      } else {
+        selectedTimeOptions.add(label);
+      }
+    });
+  }
+
+  String _getTimeOptionText() => selectedTimeOptions.join(', ');
 
   void _insertTextAtCursor(String insertedText, int start, int end, String baseText) {
     final textBefore = baseText.substring(0, start);
@@ -389,6 +458,65 @@ class _ReturnPageState extends State<ReturnPage> {
   }
 
   Future<void> saveReturn() async {
+    String formattedSpecifiedTime = '';
+
+    if (selectedTimeOptions.contains('時刻指定')) {
+      final rawTime = timeTextController.text.trim();
+      if (rawTime.isEmpty) {
+        final bool? shouldReturn = await showDialog<bool>(
+          context: context,
+          barrierDismissible: false,
+          builder: (ctx) => AlertDialog(
+            title: const Text('エラー'),
+            content: const Text('時刻の入力がありません。時刻を入力して下さい。'),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(ctx, false),
+                child: const Text('いいえ'),
+              ),
+              TextButton(
+                onPressed: () => Navigator.pop(ctx, true),
+                child: const Text('はい'),
+              ),
+            ],
+          ),
+        );
+
+        if (shouldReturn == true) {
+          return;
+        } else {
+          setState(() {
+            selectedTimeOptions.remove('時刻指定');
+            timeTextController.clear();
+          });
+          return;
+        }
+      }
+
+      final validatedTime = _validateAndFormatTime(rawTime);
+      if (validatedTime == null) {
+        if (mounted) {
+          await showDialog(
+            context: context,
+            barrierDismissible: false,
+            builder: (ctx) => AlertDialog(
+              title: const Text('エラー'),
+              content: const Text('時刻の入力値が正しくありません（00:00〜23:59の範囲で入力して下さい）。'),
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.pop(ctx),
+                  child: const Text('OK'),
+                ),
+              ],
+            ),
+          );
+        }
+        return;
+      }
+      formattedSpecifiedTime = validatedTime;
+      timeTextController.text = formattedSpecifiedTime;
+    }
+
     if (endDate == null) {
       final confirmEndDate = await showDialog<bool>(
         context: context,
@@ -474,12 +602,15 @@ class _ReturnPageState extends State<ReturnPage> {
 
       final dateFormat = DateFormat('yyyy-MM-dd');
       final formattedEndDate = endDate != null ? dateFormat.format(endDate!) : '未指定';
+      final dueTimeType = _getTimeOptionText();
 
       await supabase.from('returns').insert({
         'site': widget.siteName,
         'site_seq': newSeq,
         'contact_date': contactDate != null ? dateFormat.format(contactDate!) : null,
         'end_date': endDate != null ? dateFormat.format(endDate!) : null,
+        'due_time_type': dueTimeType,
+        'specified_time': formattedSpecifiedTime,
         'fast': isFast,
         'item': itemController.text.trim(),
         'place': placeController.text.trim(),
@@ -498,7 +629,6 @@ class _ReturnPageState extends State<ReturnPage> {
         'created_at': nowUtcIso,
       });
 
-      // 担当者の動的取得とChatwork通知構築（最短希望の表記を「あり/なし」に統一）
       final targetSitesQuery = await supabase
           .from('manager_target_sites')
           .select('manager_id, site_name')
@@ -533,11 +663,15 @@ class _ReturnPageState extends State<ReturnPage> {
         chatworkMentions = "[To:11546460]返却担当者（山本治）\n";
       }
 
+      final String timeDisplay = [dueTimeType, formattedSpecifiedTime]
+          .where((s) => s.trim().isNotEmpty)
+          .join(' ');
+
       final String notificationBody =
           "現場：${widget.siteName}\n"
           "連番：$newSeq\n"
           "品名：${itemController.text.trim()}\n"
-          "返却希望日：$formattedEndDate\n"
+          "返却希望日：$formattedEndDate${timeDisplay.isNotEmpty ? ' $timeDisplay' : ''}\n"
           "最短希望：${isFast ? 'あり' : 'なし'}\n"
           "${attachmentUrl != null ? '添付あり: $attachmentName' : ''}";
 
@@ -547,15 +681,10 @@ class _ReturnPageState extends State<ReturnPage> {
           "$notificationBody"
           "[/info]";
 
-      // ------------------------------------------------------------
-      // 【Chatwork ルームIDの切り替え設定】
-      // 本番用 RoomID : '443889728'
-      // テスト用 RoomID : '443486810' (山本様用)
-      // ------------------------------------------------------------
       await supabase.functions.invoke(
         'send-chatwork',
         body: {
-          'roomId': '443486810', // ★テスト時は '443486810'。本番稼働時は '443889728' に書き換え
+          'roomId': '443486810',
           'apiToken': 'c0138617300d4b0765177d802d7fdc1b',
           'message': chatMessage,
         },
@@ -638,7 +767,50 @@ class _ReturnPageState extends State<ReturnPage> {
                             : "返却希望日：${endDate!.toString().substring(0, 10)}",
                       ),
                     ),
-                    const SizedBox(height: 16),
+                    const SizedBox(height: 12),
+
+                    // スマホ対応：折り返し可能な時間帯・時刻指定レイアウト
+                    Container(
+                      width: double.infinity,
+                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFFCE4EC),
+                        borderRadius: BorderRadius.circular(6),
+                        border: Border.all(color: Colors.pink.shade100),
+                      ),
+                      child: Wrap(
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        spacing: 12,
+                        runSpacing: 8,
+                        children: [
+                          _buildTimeCheckBox("午前"),
+                          _buildTimeCheckBox("午後"),
+                          _buildTimeCheckBox("時刻指定"),
+                          if (selectedTimeOptions.contains("時刻指定"))
+                            Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                const Text("時刻 ", style: TextStyle(fontSize: 13)),
+                                SizedBox(
+                                  width: 100,
+                                  child: TextField(
+                                    controller: timeTextController,
+                                    keyboardType: TextInputType.datetime,
+                                    decoration: const InputDecoration(
+                                      border: OutlineInputBorder(),
+                                      contentPadding: EdgeInsets.symmetric(horizontal: 8, vertical: 8),
+                                      hintText: "--:--",
+                                      filled: true,
+                                      fillColor: Colors.white,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(height: 12),
 
                     Row(
                       children: [
@@ -734,6 +906,19 @@ class _ReturnPageState extends State<ReturnPage> {
                 ),
               ),
             ),
+    );
+  }
+
+  Widget _buildTimeCheckBox(String label) {
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Text(label, style: const TextStyle(fontSize: 12)),
+        Checkbox(
+          value: selectedTimeOptions.contains(label),
+          onChanged: (v) => _toggleTimeOption(label),
+        ),
+      ],
     );
   }
 

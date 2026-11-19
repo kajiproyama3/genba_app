@@ -214,9 +214,24 @@ class _AdminTopPageState extends State<AdminTopPage> {
 
   Widget _buildStatusDisplayWidget(dynamic statusVal) {
     final int status = statusVal is int ? statusVal : 1;
-    final bool isApproved = status == 3;
-    final backgroundColor = isApproved ? Colors.yellow : Colors.white;
-    final borderColor = isApproved ? Colors.amber.shade800 : Colors.grey.shade500;
+
+    Color backgroundColor;
+    Color borderColor;
+    String label;
+
+    if (status == 5) {
+      backgroundColor = const Color(0xFFE1BEE7);
+      borderColor = Colors.purple.shade400;
+      label = '発送完了';
+    } else if (status == 3) {
+      backgroundColor = Colors.yellow;
+      borderColor = Colors.amber.shade800;
+      label = '手配完了';
+    } else {
+      backgroundColor = Colors.white;
+      borderColor = Colors.grey.shade500;
+      label = '確認中';
+    }
 
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
@@ -226,7 +241,7 @@ class _AdminTopPageState extends State<AdminTopPage> {
         border: Border.all(color: borderColor, width: 1.2),
       ),
       child: Text(
-        isApproved ? '手配完了' : '確認中',
+        label,
         style: const TextStyle(
           fontSize: 11,
           fontWeight: FontWeight.bold,

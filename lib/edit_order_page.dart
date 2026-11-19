@@ -43,6 +43,11 @@ class _EditOrderPageState extends State<EditOrderPage> {
   bool isPickup = false;
   bool isDelivery = false;
   int currentStatus = 1;
+  int initialStatus = 1;
+
+  List<Map<String, dynamic>> shippingCompanies = [];
+  String? selectedShippingCompany;
+  late final TextEditingController trackingNumberController;
 
   PlatformFile? _selectedFile;
   String? existingAttachmentUrl;
@@ -65,6 +70,7 @@ class _EditOrderPageState extends State<EditOrderPage> {
     itemController = TextEditingController();
     placeController = TextEditingController();
     timeTextController = TextEditingController();
+    trackingNumberController = TextEditingController();
 
     itemFocusNode.addListener(_onFocusChange);
 
@@ -72,7 +78,41 @@ class _EditOrderPageState extends State<EditOrderPage> {
       _speech = stt.SpeechToText();
     }
 
-    _fetchOrderData();
+    _fetchInitialData();
+  }
+
+  Future<void> _fetchInitialData() async {
+    await _fetchShippingCompanies();
+    await _fetchOrderData();
+  }
+
+  Future<void> _fetchShippingCompanies() async {
+    try {
+      final res = await supabase
+          .from('shipping_companies')
+          .select()
+          .order('sort_order', ascending: true)
+          .order('id', ascending: true);
+
+      final Map<String, Map<String, dynamic>> uniqueByName = {};
+      for (final row in List<Map<String, dynamic>>.from(res)) {
+        final name = row['name']?.toString().trim() ?? '';
+        if (name.isNotEmpty && !uniqueByName.containsKey(name)) {
+          uniqueByName[name] = {
+            ...row,
+            'name': name,
+          };
+        }
+      }
+
+      if (mounted) {
+        setState(() {
+          shippingCompanies = uniqueByName.values.toList();
+        });
+      }
+    } catch (e) {
+      debugPrint('運送業者取得エラー: $e');
+    }
   }
 
   bool _isMobileDevice(BuildContext context) {
@@ -107,6 +147,7 @@ class _EditOrderPageState extends State<EditOrderPage> {
 
       originalOrder = res;
       currentStatus = res['status'] ?? 1;
+      initialStatus = currentStatus;
 
       if (res['date'] != null) {
         orderDate = DateTime.tryParse(res['date']);
@@ -122,6 +163,21 @@ class _EditOrderPageState extends State<EditOrderPage> {
 
       itemController.text = res['item'] ?? '';
       placeController.text = res['place'] ?? '';
+
+      final savedCompany = res['shipping_company']?.toString().trim();
+      if (savedCompany != null && savedCompany.isNotEmpty) {
+        final exists = shippingCompanies.any((c) => c['name'] == savedCompany);
+        if (!exists) {
+          shippingCompanies = [
+            ...shippingCompanies,
+            {'name': savedCompany, 'sort_order': 9999},
+          ];
+        }
+        selectedShippingCompany = savedCompany;
+      } else {
+        selectedShippingCompany = null;
+      }
+      trackingNumberController.text = res['tracking_number'] ?? '';
 
       final dueTimeType = res['due_time_type'] ?? '';
       if (dueTimeType.isNotEmpty) {
@@ -184,6 +240,7 @@ class _EditOrderPageState extends State<EditOrderPage> {
     itemController.dispose();
     placeController.dispose();
     timeTextController.dispose();
+    trackingNumberController.dispose();
     itemFocusNode.dispose();
     super.dispose();
   }
@@ -556,6 +613,61 @@ class _EditOrderPageState extends State<EditOrderPage> {
     );
   }
 
+  Future<void> _sendChatworkNotification({
+    required String siteName,
+    required String title,
+    required String body,
+  }) async {
+    final targetSitesQuery = await supabase
+        .from('manager_target_sites')
+        .select('manager_id, site_name')
+        .or('site_name.eq.$siteName,site_name.eq.全現場');
+
+    List matchedManagers = [];
+    if (targetSitesQuery.isNotEmpty) {
+      final List<int> managerIds = targetSitesQuery
+          .map((row) => row['manager_id'] as int)
+          .toSet()
+          .toList();
+
+      if (managerIds.isNotEmpty) {
+        final managersRes = await supabase
+            .from('messaging_managers')
+            .select()
+            .inFilter('id', managerIds);
+        matchedManagers = List.from(managersRes);
+      }
+    }
+
+    String chatworkMentions = "";
+    for (var mgr in matchedManagers) {
+      final cwId = mgr['chatwork_id'];
+      final mgrName = mgr['manager_name'];
+      if (cwId != null && cwId.toString().trim().isNotEmpty) {
+        chatworkMentions += "[To:$cwId]発注担当者（$mgrName）\n";
+      }
+    }
+
+    if (chatworkMentions.isEmpty) {
+      chatworkMentions = "[To:11546460]発注担当者（山本治）\n";
+    }
+
+    final String chatMessage =
+        "$chatworkMentions"
+        "[info][title]$title[/title]"
+        "$body"
+        "[/info]";
+
+    await supabase.functions.invoke(
+      'send-chatwork',
+      body: {
+        'roomId': '443486810',
+        'apiToken': 'c0138617300d4b0765177d802d7fdc1b',
+        'message': chatMessage,
+      },
+    );
+  }
+
   Future<void> _onCancelPressed() async {
     final confirm = await showDialog<bool>(
       context: context,
@@ -615,53 +727,10 @@ class _EditOrderPageState extends State<EditOrderPage> {
             "希望納期：$dueStr $dueTimeType $dueTime\n"
             "最短希望：${isFast ? 'あり' : 'なし'}\n";
 
-        final targetSitesQuery = await supabase
-            .from('manager_target_sites')
-            .select('manager_id, site_name')
-            .or('site_name.eq.$siteName,site_name.eq.全現場');
-
-        List matchedManagers = [];
-        if (targetSitesQuery.isNotEmpty) {
-          final List<int> managerIds = targetSitesQuery
-              .map((row) => row['manager_id'] as int)
-              .toSet()
-              .toList();
-
-          if (managerIds.isNotEmpty) {
-            final managersRes = await supabase
-                .from('messaging_managers')
-                .select()
-                .inFilter('id', managerIds);
-            matchedManagers = List.from(managersRes);
-          }
-        }
-
-        String chatworkMentions = "";
-        for (var mgr in matchedManagers) {
-          final cwId = mgr['chatwork_id'];
-          final mgrName = mgr['manager_name'];
-          if (cwId != null && cwId.toString().trim().isNotEmpty) {
-            chatworkMentions += "[To:$cwId]発注担当者（$mgrName）\n";
-          }
-        }
-
-        if (chatworkMentions.isEmpty) {
-          chatworkMentions = "[To:11546460]発注担当者（山本治）\n";
-        }
-
-        final String chatMessage =
-            "$chatworkMentions"
-            "[info][title]発注キャンセル通知[/title]"
-            "$notificationBody"
-            "[/info]";
-
-        await supabase.functions.invoke(
-          'send-chatwork',
-          body: {
-            'roomId': '443486810',
-            'apiToken': 'c0138617300d4b0765177d802d7fdc1b',
-            'message': chatMessage,
-          },
+        await _sendChatworkNotification(
+          siteName: siteName,
+          title: '発注キャンセル通知',
+          body: notificationBody,
         );
       }
 
@@ -779,6 +848,13 @@ class _EditOrderPageState extends State<EditOrderPage> {
 
       final String? adminName = widget.isManager ? AdminSession().currentAdminName : null;
 
+      final String? shippingCompanyToSave = widget.isManager
+          ? selectedShippingCompany
+          : (originalOrder?['shipping_company']?.toString());
+      final String trackingNumberToSave = widget.isManager
+          ? trackingNumberController.text.trim()
+          : (originalOrder?['tracking_number']?.toString() ?? '');
+
       await supabase.from('orders').update({
         'date': orderDate?.toIso8601String().substring(0, 10),
         'due': dueDate?.toIso8601String().substring(0, 10),
@@ -789,6 +865,8 @@ class _EditOrderPageState extends State<EditOrderPage> {
         'pickup': isPickup,
         'delivery': isDelivery ? 'あり' : '',
         'place': placeController.text.trim(),
+        'shipping_company': shippingCompanyToSave,
+        'tracking_number': trackingNumberToSave,
         'status': currentStatus,
         'operation_type': 'UPDATE',
         'admin_name': adminName,
@@ -800,13 +878,13 @@ class _EditOrderPageState extends State<EditOrderPage> {
         'updated_at': nowUtcIso,
       }).eq('id', widget.orderId);
 
-      if (!widget.isManager) {
-        final siteName = originalOrder?['site'] ?? '';
-        final seq = originalOrder?['site_seq'] ?? '';
-        final displaySeq = '$seq（編集）';
-        final itemName = itemController.text.trim();
-        final dueStr = dueDate != null ? dueDate!.toString().substring(0, 10) : '未設定';
+      final siteName = originalOrder?['site'] ?? '';
+      final seq = originalOrder?['site_seq'] ?? '';
+      final itemName = itemController.text.trim();
+      final dueStr = dueDate != null ? dueDate!.toString().substring(0, 10) : '未設定';
 
+      if (!widget.isManager) {
+        final displaySeq = '$seq（編集）';
         final String notificationBody =
             "現場：$siteName\n"
             "連番：$displaySeq\n"
@@ -815,53 +893,33 @@ class _EditOrderPageState extends State<EditOrderPage> {
             "最短希望：${isFast ? 'あり' : 'なし'}\n"
             "${attachmentUrl != null ? '添付あり: $attachmentName' : ''}";
 
-        final targetSitesQuery = await supabase
-            .from('manager_target_sites')
-            .select('manager_id, site_name')
-            .or('site_name.eq.$siteName,site_name.eq.全現場');
+        await _sendChatworkNotification(
+          siteName: siteName,
+          title: '発注編集通知',
+          body: notificationBody,
+        );
+      }
 
-        List matchedManagers = [];
-        if (targetSitesQuery.isNotEmpty) {
-          final List<int> managerIds = targetSitesQuery
-              .map((row) => row['manager_id'] as int)
-              .toSet()
-              .toList();
+      if (widget.isManager && initialStatus != 5 && currentStatus == 5) {
+        final String shippingInfo = (shippingCompanyToSave != null && shippingCompanyToSave.isNotEmpty)
+            ? "\n運送業者：$shippingCompanyToSave"
+            : "";
+        final String trackingInfo = trackingNumberToSave.isNotEmpty
+            ? "\n追跡番号：\n$trackingNumberToSave"
+            : "";
 
-          if (managerIds.isNotEmpty) {
-            final managersRes = await supabase
-                .from('messaging_managers')
-                .select()
-                .inFilter('id', managerIds);
-            matchedManagers = List.from(managersRes);
-          }
-        }
+        final String shippedBody =
+            "現場：$siteName\n"
+            "連番：$seq\n"
+            "品名：$itemName\n"
+            "希望納期：$dueStr $dueTimeType $dueTime"
+            "$shippingInfo"
+            "$trackingInfo\n";
 
-        String chatworkMentions = "";
-        for (var mgr in matchedManagers) {
-          final cwId = mgr['chatwork_id'];
-          final mgrName = mgr['manager_name'];
-          if (cwId != null && cwId.toString().trim().isNotEmpty) {
-            chatworkMentions += "[To:$cwId]発注担当者（$mgrName）\n";
-          }
-        }
-
-        if (chatworkMentions.isEmpty) {
-          chatworkMentions = "[To:11546460]発注担当者（山本治）\n";
-        }
-
-        final String chatMessage =
-            "$chatworkMentions"
-            "[info][title]発注編集通知[/title]"
-            "$notificationBody"
-            "[/info]";
-
-        await supabase.functions.invoke(
-          'send-chatwork',
-          body: {
-            'roomId': '443486810',
-            'apiToken': 'c0138617300d4b0765177d802d7fdc1b',
-            'message': chatMessage,
-          },
+        await _sendChatworkNotification(
+          siteName: siteName,
+          title: '発送完了通知',
+          body: shippedBody,
         );
       }
 
@@ -882,12 +940,24 @@ class _EditOrderPageState extends State<EditOrderPage> {
     }
   }
 
+  Color _getStatusButtonColor(int status) {
+    if (status == 3) return Colors.yellow;
+    if (status == 5) return const Color(0xFFE1BEE7);
+    return Colors.grey[300]!;
+  }
+
+  String _getStatusButtonLabel(int status) {
+    if (status == 3) return '手配完了しました';
+    if (status == 5) return '発送完了しました';
+    return '確認中';
+  }
+
   @override
   Widget build(BuildContext context) {
     final siteName = originalOrder?['site'] ?? '';
     final seq = originalOrder?['site_seq'] ?? '--';
 
-    final buttonBgColor = currentStatus == 3 ? Colors.yellow : Colors.grey[300];
+    final buttonBgColor = _getStatusButtonColor(currentStatus);
     const buttonTextColor = Colors.black;
 
     final String dataLabel = widget.isManager ? '（受注データ）' : '（発注データ）';
@@ -1185,6 +1255,82 @@ class _EditOrderPageState extends State<EditOrderPage> {
                     Container(
                       padding: const EdgeInsets.all(12),
                       decoration: BoxDecoration(
+                        color: widget.isManager ? Colors.white : Colors.grey[100],
+                        border: Border.all(color: Colors.grey.shade400),
+                        borderRadius: BorderRadius.circular(8),
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Row(
+                            children: [
+                              const Text(
+                                '配送・追跡情報',
+                                style: TextStyle(fontSize: 13, fontWeight: FontWeight.bold),
+                              ),
+                              if (!widget.isManager) ...[
+                                const SizedBox(width: 8),
+                                const Text(
+                                  '※管理者のみ入力・変更可',
+                                  style: TextStyle(fontSize: 11, color: Colors.grey),
+                                ),
+                              ],
+                            ],
+                          ),
+                          const SizedBox(height: 10),
+                          const Text('運送業者', style: TextStyle(fontSize: 12, color: Colors.black87)),
+                          const SizedBox(height: 4),
+                          DropdownButtonFormField<String>(
+                            value: selectedShippingCompany,
+                            isExpanded: true,
+                            decoration: InputDecoration(
+                              border: const OutlineInputBorder(),
+                              filled: true,
+                              fillColor: widget.isManager ? Colors.white : Colors.grey[200],
+                              contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                            ),
+                            hint: const Text('未選択'),
+                            items: [
+                              const DropdownMenuItem<String>(
+                                value: null,
+                                child: Text('（未選択）', style: TextStyle(color: Colors.grey)),
+                              ),
+                              ...shippingCompanies.map((company) {
+                                final name = company['name'].toString();
+                                return DropdownMenuItem<String>(
+                                  value: name,
+                                  child: Text(name),
+                                );
+                              }),
+                            ],
+                            onChanged: widget.isManager
+                                ? (val) => setState(() => selectedShippingCompany = val)
+                                : null,
+                          ),
+                          const SizedBox(height: 12),
+                          const Text('追跡番号・備考', style: TextStyle(fontSize: 12, color: Colors.black87)),
+                          const SizedBox(height: 4),
+                          TextField(
+                            controller: trackingNumberController,
+                            enabled: widget.isManager,
+                            maxLines: null,
+                            keyboardType: TextInputType.multiline,
+                            decoration: InputDecoration(
+                              border: const OutlineInputBorder(),
+                              filled: true,
+                              fillColor: widget.isManager ? Colors.white : Colors.grey[200],
+                              contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                              hintText: widget.isManager ? '送り状番号や備考などを入力（改行可能）' : '',
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(height: 16),
+
+                    Container(
+                      padding: const EdgeInsets.all(12),
+                      decoration: BoxDecoration(
                         color: Colors.white,
                         border: Border.all(color: Colors.grey.shade400),
                         borderRadius: BorderRadius.circular(8),
@@ -1259,12 +1405,18 @@ class _EditOrderPageState extends State<EditOrderPage> {
                           onPressed: widget.isManager
                               ? () {
                                   setState(() {
-                                    currentStatus = currentStatus == 3 ? 1 : 3;
+                                    if (currentStatus == 1) {
+                                      currentStatus = 3;
+                                    } else if (currentStatus == 3) {
+                                      currentStatus = 5;
+                                    } else {
+                                      currentStatus = 1;
+                                    }
                                   });
                                 }
                               : null,
                           child: Text(
-                            currentStatus == 3 ? '手配完了しました' : '確認中',
+                            _getStatusButtonLabel(currentStatus),
                             style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14),
                           ),
                         ),

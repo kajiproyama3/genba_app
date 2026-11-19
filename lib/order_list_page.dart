@@ -164,13 +164,32 @@ class _OrderListPageState extends State<OrderListPage> {
     );
   }
 
-  // ステータス表示ウィジェット（「確認中」 ⇄ 黄色背景の「手配完了」）
+  // ステータス表示ウィジェット（「確認中」 ⇄ 「手配完了」 ⇄ 薄紫背景の「発送完了」）
   Widget _buildStatusDisplayWidget(dynamic statusVal) {
     final int status = statusVal is int ? statusVal : 1;
+    final bool isShipped = status == 5; // 5: 発送完了
     final bool isApproved = status == 3; // 3: 了解（手配完了）
     const Color activeYellowColor = Color(0xFFFFB300);
+    const Color shippedPurpleColor = Color(0xFFE1BEE7);
 
-    if (isApproved) {
+    if (isShipped) {
+      return Container(
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+        decoration: BoxDecoration(
+          color: shippedPurpleColor,
+          borderRadius: BorderRadius.circular(6),
+          border: Border.all(color: Colors.purple.shade400, width: 1),
+        ),
+        child: const Text(
+          '発送完了',
+          style: TextStyle(
+            fontSize: 11,
+            fontWeight: FontWeight.bold,
+            color: Colors.black,
+          ),
+        ),
+      );
+    } else if (isApproved) {
       return Container(
         padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
         decoration: BoxDecoration(
@@ -278,7 +297,7 @@ class _OrderListPageState extends State<OrderListPage> {
                                   children: [
                                     const SizedBox(
                                       width: 70,
-                                      child: Text('希望納期', style: TextStyle(fontSize: 13)),
+                                      child: Text('希望納期', style: const TextStyle(fontSize: 13)),
                                     ),
                                     Expanded(
                                       child: Text(
@@ -344,7 +363,7 @@ class _OrderListPageState extends State<OrderListPage> {
                               ],
                             ),
                           ),
-                          // 右上に「現場名-連番」「編集ボタン」「ステータス（確認中/手配完了）」を縦並びで配置
+                          // 右上に「現場名-連番」「編集ボタン」「ステータス（確認中/手配完了/発送完了）」を縦並びで配置
                           Positioned(
                             top: 0,
                             right: 0,

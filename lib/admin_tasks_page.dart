@@ -3,60 +3,83 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:excel/excel.dart' hide Border;
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:intl/intl.dart';
+
 class AdminTasksPage extends StatefulWidget {
-const AdminTasksPage({super.key});
-@override
-State<AdminTasksPage> createState() => _AdminTasksPageState();
+  const AdminTasksPage({super.key});
+
+  @override
+  State<AdminTasksPage> createState() => _AdminTasksPageState();
 }
+
 class _AdminTasksPageState extends State<AdminTasksPage> {
-final _supabase = Supabase.instance.client;
-final _siteController = TextEditingController();
-final _adminController = TextEditingController();
-final _pass1Controller = TextEditingController();
-final _pass2Controller = TextEditingController();
-final _managerNameController = TextEditingController();
-final _chatworkIdController = TextEditingController();
-String? _selectedSiteId;
-List<Map<String, dynamic>> _siteList = [];
-String? _selectedAdminId;
-List<Map<String, dynamic>> _adminList = [];
-List<Map<String, dynamic>> _messagingManagerList = [];
-String? _selectedManagerId;
-List<String> _selectedTargetSites = [];
-// ダウンロード用チェックボックスの状態
-bool _chkOrderHistory = false;     // 発注履歴（送信履歴）
-bool _chkReturnHistory = false;    // 返却履歴
-bool _chkRepairHistory = false;    // 故障/交換履歴
-bool _chkMessages = false;         // メッセージ
-bool _chkSites = false;            // 現場名
-bool _chkAdmins = false;           // 管理者
-bool _chkMessagingMatrix = false;  // 送信設定
-bool _chkPasswords = false;        // パスワード
-bool _isLoading = false;
-@override
-void initState() {
-super.initState();
-_fetchSites();
-_fetchAdmins();
-_fetchMessagingManagers();
-}
-@override
-void dispose() {
-_siteController.dispose();
-_adminController.dispose();
-_pass1Controller.dispose();
-_pass2Controller.dispose();
-_managerNameController.dispose();
-_chatworkIdController.dispose();
-super.dispose();
-}
-Future<void> _fetchSites() async {
-try {
-final response = await _supabase
-.from('sites')
-.select()
-.eq('is_deleted', false)
-.order('name', ascending: true);
+  final _supabase = Supabase.instance.client;
+  final _siteController = TextEditingController();
+  final _adminController = TextEditingController();
+  final _pass1Controller = TextEditingController();
+  final _pass2Controller = TextEditingController();
+  final _managerNameController = TextEditingController();
+  final _chatworkIdController = TextEditingController();
+
+  // ★ 運送業者マスタ用コントローラー
+  final _shippingCompanyNameController = TextEditingController();
+  final _sortOrderController = TextEditingController();
+
+  String? _selectedSiteId;
+  List<Map<String, dynamic>> _siteList = [];
+
+  String? _selectedAdminId;
+  List<Map<String, dynamic>> _adminList = [];
+
+  List<Map<String, dynamic>> _messagingManagerList = [];
+  String? _selectedManagerId;
+  List<String> _selectedTargetSites = [];
+
+  // ★ 運送業者マスタ用リスト・選択ID
+  String? _selectedShippingCompanyId;
+  List<Map<String, dynamic>> _shippingCompanyList = [];
+
+  // ダウンロード用チェックボックスの状態
+  bool _chkOrderHistory = false;       // 発注履歴（送信履歴）
+  bool _chkReturnHistory = false;      // 返却履歴
+  bool _chkRepairHistory = false;      // 故障/交換履歴
+  bool _chkMessages = false;           // メッセージ
+  bool _chkSites = false;              // 現場名
+  bool _chkAdmins = false;             // 管理者
+  bool _chkMessagingMatrix = false;    // 送信設定
+  bool _chkShippingCompanies = false;  // ★ 運送業者
+  bool _chkPasswords = false;          // パスワード
+
+  bool _isLoading = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _fetchSites();
+    _fetchAdmins();
+    _fetchMessagingManagers();
+    _fetchShippingCompanies(); // ★ 追加
+  }
+
+  @override
+  void dispose() {
+    _siteController.dispose();
+    _adminController.dispose();
+    _pass1Controller.dispose();
+    _pass2Controller.dispose();
+    _managerNameController.dispose();
+    _chatworkIdController.dispose();
+    _shippingCompanyNameController.dispose(); // ★ 追加
+    _sortOrderController.dispose(); // ★ 追加
+    super.dispose();
+  }
+
+  Future<void> _fetchSites() async {
+    try {
+      final response = await _supabase
+          .from('sites')
+          .select()
+          .eq('is_deleted', false)
+          .order('name', ascending: true);
       setState(() {
         _siteList = List<Map<String, dynamic>>.from(response);
         _selectedSiteId = null;
@@ -64,13 +87,14 @@ final response = await _supabase
     } catch (e) {
       _showSnackBar('現場一覧の取得に失敗しました: $e');
     }
-}
-Future<void> _addSite() async {
-final name = _siteController.text.trim();
-if (name.isEmpty) {
-_showSnackBar('現場名を入力してください');
-return;
-}
+  }
+
+  Future<void> _addSite() async {
+    final name = _siteController.text.trim();
+    if (name.isEmpty) {
+      _showSnackBar('現場名を入力してください');
+      return;
+    }
     setState(() => _isLoading = true);
     try {
       final existing = await _supabase
@@ -102,12 +126,13 @@ return;
     } finally {
       setState(() => _isLoading = false);
     }
-}
-Future<void> _deleteSite() async {
-if (_selectedSiteId == null) {
-_showSnackBar('削除する現場を選択してください');
-return;
-}
+  }
+
+  Future<void> _deleteSite() async {
+    if (_selectedSiteId == null) {
+      _showSnackBar('削除する現場を選択してください');
+      return;
+    }
     final site = _siteList.firstWhere((e) => e['id'].toString() == _selectedSiteId);
     final confirm = await _showDialog('削除確認', '現場「${site['name']}」を削除してもよろしいですか？');
     if (confirm != true) return;
@@ -122,14 +147,15 @@ return;
     } finally {
       setState(() => _isLoading = false);
     }
-}
-Future<void> _fetchAdmins() async {
-try {
-final response = await _supabase
-.from('admins')
-.select()
-.eq('is_deleted', false)
-.order('name', ascending: true);
+  }
+
+  Future<void> _fetchAdmins() async {
+    try {
+      final response = await _supabase
+          .from('admins')
+          .select()
+          .eq('is_deleted', false)
+          .order('name', ascending: true);
       setState(() {
         _adminList = List<Map<String, dynamic>>.from(response);
         _selectedAdminId = null;
@@ -137,13 +163,14 @@ final response = await _supabase
     } catch (e) {
       _showSnackBar('管理者一覧の取得に失敗しました: $e');
     }
-}
-Future<void> _addAdmin() async {
-final name = _adminController.text.trim();
-if (name.isEmpty) {
-_showSnackBar('管理者名を入力してください');
-return;
-}
+  }
+
+  Future<void> _addAdmin() async {
+    final name = _adminController.text.trim();
+    if (name.isEmpty) {
+      _showSnackBar('管理者名を入力してください');
+      return;
+    }
     setState(() => _isLoading = true);
     try {
       final existing = await _supabase
@@ -176,12 +203,13 @@ return;
     } finally {
       setState(() => _isLoading = false);
     }
-}
-Future<void> _deleteAdmin() async {
-if (_selectedAdminId == null) {
-_showSnackBar('削除する管理者を選択してください');
-return;
-}
+  }
+
+  Future<void> _deleteAdmin() async {
+    if (_selectedAdminId == null) {
+      _showSnackBar('削除する管理者を選択してください');
+      return;
+    }
     final admin = _adminList.firstWhere(
       (e) => e['id'].toString() == _selectedAdminId,
       orElse: () => {},
@@ -215,13 +243,14 @@ return;
     } finally {
       if (mounted) setState(() => _isLoading = false);
     }
-}
-Future<void> _fetchMessagingManagers() async {
-try {
-final managersRes = await _supabase
-.from('messaging_managers')
-.select()
-.order('id', ascending: true);
+  }
+
+  Future<void> _fetchMessagingManagers() async {
+    try {
+      final managersRes = await _supabase
+          .from('messaging_managers')
+          .select()
+          .order('id', ascending: true);
       List<Map<String, dynamic>> combined = [];
       for (var mgr in managersRes) {
         final sitesRes = await _supabase
@@ -247,15 +276,17 @@ final managersRes = await _supabase
     } catch (e) {
       _showSnackBar('メッセージ送信設定の取得に失敗しました: $e');
     }
-}
-// ★ 空白（全角・半角）を除外した正規化用文字列取得関数
-String _normalizeName(String name) {
-return name.replaceAll(RegExp(r'\s+'), '');
-}
-// 「追加」ボタン処理（新規作成）
-Future<void> _addMessagingManager() async {
-final rawName = _managerNameController.text.trim();
-final chatworkId = _chatworkIdController.text.trim();
+  }
+
+  // ★ 空白（全角・半角）を除外した正規化用文字列取得関数
+  String _normalizeName(String name) {
+    return name.replaceAll(RegExp(r'\s+'), '');
+  }
+
+  // 「追加」ボタン処理（新規作成）
+  Future<void> _addMessagingManager() async {
+    final rawName = _managerNameController.text.trim();
+    final chatworkId = _chatworkIdController.text.trim();
     if (rawName.isEmpty) {
       _showSnackBar('現場責任者名を入力してください');
       return;
@@ -343,13 +374,14 @@ final chatworkId = _chatworkIdController.text.trim();
     } finally {
       setState(() => _isLoading = false);
     }
-}
-// 「更新」ボタン処理（既存更新）
-Future<void> _updateMessagingManager() async {
-if (_selectedManagerId == null) {
-_showSnackBar('更新する現場責任者をプルダウンから選択してください');
-return;
-}
+  }
+
+  // 「更新」ボタン処理（既存更新）
+  Future<void> _updateMessagingManager() async {
+    if (_selectedManagerId == null) {
+      _showSnackBar('更新する現場責任者をプルダウンから選択してください');
+      return;
+    }
     final rawName = _managerNameController.text.trim();
     final chatworkId = _chatworkIdController.text.trim();
 
@@ -442,13 +474,14 @@ return;
     } finally {
       setState(() => _isLoading = false);
     }
-}
-// 「削除」ボタン処理
-Future<void> _deleteMessagingManager() async {
-if (_selectedManagerId == null) {
-_showSnackBar('削除する現場責任者をプルダウンから選択してください');
-return;
-}
+  }
+
+  // 「削除」ボタン処理
+  Future<void> _deleteMessagingManager() async {
+    if (_selectedManagerId == null) {
+      _showSnackBar('削除する現場責任者をプルダウンから選択してください');
+      return;
+    }
     final mgr = _messagingManagerList.firstWhere((e) => e['id'].toString() == _selectedManagerId);
     final confirm = await _showDialog('削除確認', '責任者「${mgr['manager_name']}」の設定を削除してもよろしいですか？');
     if (confirm != true) return;
@@ -463,9 +496,140 @@ return;
     } finally {
       setState(() => _isLoading = false);
     }
-}
-Future<void> _addMessagingMatrixSheet(Excel excel) async {
-final Sheet sheet = excel['送信設定'];
+  }
+
+  // ==========================================
+  // ★ ⑤ 運送業者マスタ管理（取得・追加・更新・削除）
+  // ==========================================
+  Future<void> _fetchShippingCompanies() async {
+    try {
+      final response = await _supabase
+          .from('shipping_companies')
+          .select()
+          .order('sort_order', ascending: true)
+          .order('id', ascending: true);
+      setState(() {
+        _shippingCompanyList = List<Map<String, dynamic>>.from(response);
+        _selectedShippingCompanyId = null;
+        _shippingCompanyNameController.clear();
+        _sortOrderController.clear();
+      });
+    } catch (e) {
+      _showSnackBar('運送業者一覧の取得に失敗しました: $e');
+    }
+  }
+
+  Future<void> _addShippingCompany() async {
+    final name = _shippingCompanyNameController.text.trim();
+    final sortOrderStr = _sortOrderController.text.trim();
+
+    if (name.isEmpty) {
+      _showSnackBar('運送業者名を入力してください');
+      return;
+    }
+
+    // 重複チェック
+    final isDuplicate = _shippingCompanyList.any((c) => _normalizeName(c['name'] ?? '') == _normalizeName(name));
+    if (isDuplicate) {
+      _showSnackBar('その運送業者は既に登録されています');
+      return;
+    }
+
+    // 未入力時は既存最大値 + 10（初回は10）を自動設定
+    int defaultOrder = 10;
+    if (_shippingCompanyList.isNotEmpty) {
+      final maxOrder = _shippingCompanyList
+          .map((e) => (e['sort_order'] as int?) ?? 0)
+          .reduce((a, b) => a > b ? a : b);
+      defaultOrder = maxOrder + 10;
+    }
+    final int sortOrder = sortOrderStr.isEmpty ? defaultOrder : (int.tryParse(sortOrderStr) ?? defaultOrder);
+
+    setState(() => _isLoading = true);
+    try {
+      await _supabase.from('shipping_companies').insert({
+        'name': name,
+        'sort_order': sortOrder,
+      });
+      _showSnackBar('運送業者「$name」（順序: $sortOrder）を追加しました');
+      await _fetchShippingCompanies();
+    } catch (e) {
+      _showSnackBar('追加に失敗しました: $e');
+    } finally {
+      setState(() => _isLoading = false);
+    }
+  }
+
+  Future<void> _updateShippingCompany() async {
+    if (_selectedShippingCompanyId == null) {
+      _showSnackBar('更新する運送業者をプルダウンから選択してください');
+      return;
+    }
+
+    final name = _shippingCompanyNameController.text.trim();
+    final sortOrderStr = _sortOrderController.text.trim();
+
+    if (name.isEmpty) {
+      _showSnackBar('運送業者名を入力してください');
+      return;
+    }
+
+    final int? sortOrder = int.tryParse(sortOrderStr);
+    if (sortOrder == null) {
+      _showSnackBar('並び順には半角数字を入力してください');
+      return;
+    }
+
+    final confirm = await _showDialog('更新確認', '運送業者「$name」（順序: $sortOrder）に更新してもよろしいですか？');
+    if (confirm != true) return;
+
+    setState(() => _isLoading = true);
+    try {
+      await _supabase.from('shipping_companies').update({
+        'name': name,
+        'sort_order': sortOrder,
+      }).eq('id', _selectedShippingCompanyId!);
+      _showSnackBar('運送業者を更新しました');
+      await _fetchShippingCompanies();
+    } catch (e) {
+      _showSnackBar('更新に失敗しました: $e');
+    } finally {
+      setState(() => _isLoading = false);
+    }
+  }
+
+  Future<void> _deleteShippingCompany() async {
+    if (_selectedShippingCompanyId == null) {
+      _showSnackBar('削除する運送業者を選択してください');
+      return;
+    }
+
+    final company = _shippingCompanyList.firstWhere(
+      (e) => e['id'].toString() == _selectedShippingCompanyId,
+      orElse: () => {},
+    );
+    if (company.isEmpty) return;
+
+    final confirm = await _showDialog('削除確認', '運送業者「${company['name']}」を削除してもよろしいですか？');
+    if (confirm != true) return;
+
+    setState(() => _isLoading = true);
+    try {
+      await _supabase
+          .from('shipping_companies')
+          .delete()
+          .eq('id', _selectedShippingCompanyId!);
+      _showSnackBar('運送業者「${company['name']}」を削除しました');
+      await _fetchShippingCompanies();
+    } catch (e) {
+      _showSnackBar('削除に失敗しました: $e');
+    } finally {
+      setState(() => _isLoading = false);
+    }
+  }
+
+  Future<void> _addMessagingMatrixSheet(Excel excel) async {
+    final Sheet sheet = excel['送信設定'];
     final sitesRes = await _supabase
         .from('sites')
         .select('name')
@@ -528,12 +692,21 @@ final Sheet sheet = excel['送信設定'];
       }
       rowIndex++;
     }
-}
-Future<void> _exportToExcel() async {
-if (!_chkOrderHistory && !_chkReturnHistory && !_chkRepairHistory && !_chkMessages && !_chkSites && !_chkAdmins && !_chkMessagingMatrix && !_chkPasswords) {
-_showSnackBar('ダウンロードするデータ項目を選択してください');
-return;
-}
+  }
+
+  Future<void> _exportToExcel() async {
+    if (!_chkOrderHistory &&
+        !_chkReturnHistory &&
+        !_chkRepairHistory &&
+        !_chkMessages &&
+        !_chkSites &&
+        !_chkAdmins &&
+        !_chkMessagingMatrix &&
+        !_chkShippingCompanies &&
+        !_chkPasswords) {
+      _showSnackBar('ダウンロードするデータ項目を選択してください');
+      return;
+    }
     if (!kIsWeb) {
       showDialog(
         context: context,
@@ -556,7 +729,7 @@ return;
         final data = await _supabase.from('orders_history').select();
         _addFormattedSheet(
           excel: excel,
-          sheetName: '発注履歴',
+          sheetName: '受注履歴',
           data: List<Map<String, dynamic>>.from(data),
           columnMap: {
             'history_id': 'No',
@@ -573,6 +746,8 @@ return;
             'pickup': '取りに行く',
             'delivery': '配達',
             'place': '場所',
+            'shipping_company': '運送業者',
+            'tracking_number': '追跡番号',
             'status': '状態',
             'admin_name': '管理者名',
             'attachment_name': '添付',
@@ -616,6 +791,8 @@ return;
             'site_seq': '連番',
             'contact_date': '連絡日',
             'end_date': '返却希望日',
+            'due_time_type': '希望時間帯',
+            'specified_time': '希望時刻',
             'fast': '最短希望',
             'item': '品名',
             'place': '場所',
@@ -753,6 +930,26 @@ return;
         await _addMessagingMatrixSheet(excel);
       }
 
+      // ★ 運送業者マスタのExcelシート出力
+      if (_chkShippingCompanies) {
+        final data = await _supabase
+            .from('shipping_companies')
+            .select()
+            .order('sort_order', ascending: true);
+        _addFormattedSheet(
+          excel: excel,
+          sheetName: '運送業者',
+          data: List<Map<String, dynamic>>.from(data),
+          columnMap: {
+            'id': 'No',
+            'name': '運送業者名',
+            'sort_order': '並び順',
+            'created_at': '作成日時',
+          },
+          dateTimeFields: ['created_at'],
+        );
+      }
+
       if (_chkPasswords) {
         final data = await _supabase.from('admin_passwords').select();
         _addFormattedSheet(
@@ -789,6 +986,7 @@ return;
           _chkSites = false;
           _chkAdmins = false;
           _chkMessagingMatrix = false;
+          _chkShippingCompanies = false;
           _chkPasswords = false;
         });
       }
@@ -797,18 +995,19 @@ return;
     } finally {
       setState(() => _isLoading = false);
     }
-}
-void _addFormattedSheet({
-required Excel excel,
-required String sheetName,
-required List<Map<String, dynamic>> data,
-required Map<String, String> columnMap,
-List<String> dateFields = const [],
-List<String> dateTimeFields = const [],
-List<String> checkFields = const [],
-Map<String, String Function(dynamic)> customTextTransform = const {},
-}) {
-final Sheet sheet = excel[sheetName];
+  }
+
+  void _addFormattedSheet({
+    required Excel excel,
+    required String sheetName,
+    required List<Map<String, dynamic>> data,
+    required Map<String, String> columnMap,
+    List<String> dateFields = const [],
+    List<String> dateTimeFields = const [],
+    List<String> checkFields = const [],
+    Map<String, String Function(dynamic)> customTextTransform = const {},
+  }) {
+    final Sheet sheet = excel[sheetName];
     final headerRow = columnMap.values.map((label) => TextCellValue(label)).toList();
     sheet.appendRow(headerRow);
 
@@ -840,10 +1039,11 @@ final Sheet sheet = excel[sheetName];
       }
       sheet.appendRow(rowData);
     }
-}
-Future<void> _changePassword() async {
-final pass1 = _pass1Controller.text.trim();
-final pass2 = _pass2Controller.text.trim();
+  }
+
+  Future<void> _changePassword() async {
+    final pass1 = _pass1Controller.text.trim();
+    final pass2 = _pass2Controller.text.trim();
     if (pass1.isEmpty || pass2.isEmpty) {
       _showSnackBar('新しいパスワードを入力してください');
       return;
@@ -884,29 +1084,33 @@ final pass2 = _pass2Controller.text.trim();
     } finally {
       setState(() => _isLoading = false);
     }
-}
-void _showSnackBar(String message) {
-ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(message)));
-}
-Future<bool?> _showDialog(String title, String content) {
-return showDialog<bool>(
-context: context,
-builder: (ctx) => AlertDialog(
-title: Text(title),
-content: Text(content),
-actions: [
-TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('キャンセル')),
-TextButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('OK')),
-],
-),
-);
-}
-@override
-Widget build(BuildContext context) {
-const greenHeaderColor = Color(0xFF009955);
-const bgLightGreen = Color(0xFFDDEED9);
-// ★ 薄めの緑色（更新ボタン用）
-const lightGreenColor = Color(0xFF4CAF50);
+  }
+
+  void _showSnackBar(String message) {
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(message)));
+  }
+
+  Future<bool?> _showDialog(String title, String content) {
+    return showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text(title),
+        content: Text(content),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('キャンセル')),
+          TextButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('OK')),
+        ],
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    const greenHeaderColor = Color(0xFF009955);
+    const bgLightGreen = Color(0xFFDDEED9);
+    // ★ 薄めの緑色（更新ボタン用）
+    const lightGreenColor = Color(0xFF4CAF50);
+
     return Scaffold(
       backgroundColor: bgLightGreen,
       appBar: AppBar(
@@ -1000,13 +1204,14 @@ const lightGreenColor = Color(0xFF4CAF50);
                     runSpacing: 8,
                     alignment: WrapAlignment.spaceAround,
                     children: [
-                      _buildCheckOption('送信履歴', _chkOrderHistory, (v) => setState(() => _chkOrderHistory = v!)),
+                      _buildCheckOption('受注履歴', _chkOrderHistory, (v) => setState(() => _chkOrderHistory = v!)),
                       _buildCheckOption('返却履歴', _chkReturnHistory, (v) => setState(() => _chkReturnHistory = v!)),
                       _buildCheckOption('故障/交換履歴', _chkRepairHistory, (v) => setState(() => _chkRepairHistory = v!)),
                       _buildCheckOption('メッセージ', _chkMessages, (v) => setState(() => _chkMessages = v!)),
                       _buildCheckOption('現場名', _chkSites, (v) => setState(() => _chkSites = v!)),
                       _buildCheckOption('管理者', _chkAdmins, (v) => setState(() => _chkAdmins = v!)),
                       _buildCheckOption('送信設定', _chkMessagingMatrix, (v) => setState(() => _chkMessagingMatrix = v!)),
+                      _buildCheckOption('運送業者', _chkShippingCompanies, (v) => setState(() => _chkShippingCompanies = v!)),
                       _buildCheckOption('パスワード', _chkPasswords, (v) => setState(() => _chkPasswords = v!)),
                     ],
                   ),
@@ -1099,13 +1304,11 @@ const lightGreenColor = Color(0xFF4CAF50);
                   ),
                   const SizedBox(height: 8),
 
-                  // 上段エリア：入力欄2行＋「追加」縦長ボタン
                   Row(
                     children: [
                       Expanded(
                         child: Column(
                           children: [
-                            // 1段目：現場責任者名
                             Container(
                               height: 42,
                               color: Colors.white,
@@ -1119,7 +1322,6 @@ const lightGreenColor = Color(0xFF4CAF50);
                               ),
                             ),
                             const SizedBox(height: 6),
-                            // 2段目：ChatworkアカウントID
                             Container(
                               height: 42,
                               color: Colors.white,
@@ -1136,7 +1338,6 @@ const lightGreenColor = Color(0xFF4CAF50);
                         ),
                       ),
                       const SizedBox(width: 8),
-                      // ★ 「現場責任者名」と「ChatworkアカウントID」の2段にまたがる縦長の「追加」ボタン
                       SizedBox(
                         height: 90,
                         child: ElevatedButton(
@@ -1153,7 +1354,6 @@ const lightGreenColor = Color(0xFF4CAF50);
                   ),
                   const SizedBox(height: 6),
 
-                  // 下段エリア：責任者プルダウン ＋ 「削除」ボタン
                   Row(
                     children: [
                       Expanded(
@@ -1262,7 +1462,6 @@ const lightGreenColor = Color(0xFF4CAF50);
                   ),
                   const SizedBox(height: 8),
 
-                  // ★ 担当現場枠の右下に配置する「更新」ボタン（少し薄めの緑色に調整）
                   Align(
                     alignment: Alignment.centerRight,
                     child: SizedBox(
@@ -1281,8 +1480,133 @@ const lightGreenColor = Color(0xFF4CAF50);
 
                   const SizedBox(height: 20),
 
-                  // --- ⑤ パスワード変更 ---
-                  const Text('⑤パスワード変更', style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
+                  // --- ★ ⑤ 運送業者追加・削除・並び順変更 ---
+                  const Text('⑤運送業者追加・削除・並び順変更', style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
+                  const SizedBox(height: 2),
+                  const Center(
+                    child: Text(
+                      '運送業者と並び順(数字)を入力して「追加」、\nもしくはプルダウンから選んで順序変更し「更新」または「削除」',
+                      style: TextStyle(fontSize: 11),
+                      textAlign: TextAlign.center,
+                    ),
+                  ),
+                  const SizedBox(height: 6),
+                  Row(
+                    children: [
+                      // 運送業者名
+                      Expanded(
+                        flex: 3,
+                        child: Container(
+                          height: 42,
+                          color: Colors.white,
+                          child: TextField(
+                            controller: _shippingCompanyNameController,
+                            decoration: const InputDecoration(
+                              labelText: '運送業者名',
+                              border: OutlineInputBorder(),
+                              contentPadding: EdgeInsets.symmetric(horizontal: 8),
+                            ),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 6),
+                      // 並び順
+                      Expanded(
+                        flex: 1,
+                        child: Container(
+                          height: 42,
+                          color: Colors.white,
+                          child: TextField(
+                            controller: _sortOrderController,
+                            keyboardType: TextInputType.number,
+                            decoration: const InputDecoration(
+                              labelText: '順序',
+                              border: OutlineInputBorder(),
+                              contentPadding: EdgeInsets.symmetric(horizontal: 8),
+                            ),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      SizedBox(
+                        height: 38,
+                        child: ElevatedButton(
+                          onPressed: _addShippingCompany,
+                          style: ElevatedButton.styleFrom(
+                            backgroundColor: greenHeaderColor,
+                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+                          ),
+                          child: const Text('追加', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 6),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: Container(
+                          height: 42,
+                          padding: const EdgeInsets.symmetric(horizontal: 8),
+                          decoration: BoxDecoration(color: Colors.white, border: Border.all(color: Colors.grey)),
+                          child: DropdownButtonHideUnderline(
+                            child: DropdownButton<String>(
+                              isExpanded: true,
+                              value: _selectedShippingCompanyId,
+                              items: _shippingCompanyList.map((company) {
+                                return DropdownMenuItem<String>(
+                                  value: company['id'].toString(),
+                                  child: Text('${company['name']} （順序: ${company['sort_order']}）'),
+                                );
+                              }).toList(),
+                              onChanged: (val) {
+                                setState(() {
+                                  _selectedShippingCompanyId = val;
+                                  if (val == null) {
+                                    _shippingCompanyNameController.clear();
+                                    _sortOrderController.clear();
+                                  } else {
+                                    final company = _shippingCompanyList.firstWhere((e) => e['id'].toString() == val);
+                                    _shippingCompanyNameController.text = company['name'] ?? '';
+                                    _sortOrderController.text = (company['sort_order'] ?? '').toString();
+                                  }
+                                });
+                              },
+                            ),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 6),
+                      SizedBox(
+                        height: 38,
+                        child: ElevatedButton(
+                          onPressed: _updateShippingCompany,
+                          style: ElevatedButton.styleFrom(
+                            backgroundColor: lightGreenColor,
+                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+                          ),
+                          child: const Text('更新', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
+                        ),
+                      ),
+                      const SizedBox(width: 6),
+                      SizedBox(
+                        height: 38,
+                        child: ElevatedButton(
+                          onPressed: _deleteShippingCompany,
+                          style: ElevatedButton.styleFrom(
+                            backgroundColor: Colors.purple,
+                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+                          ),
+                          child: const Text('削除', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
+                        ),
+                      ),
+                    ],
+                  ),
+
+                  const SizedBox(height: 20),
+
+                  // --- ⑥ パスワード変更 ---
+                  const Text('⑥パスワード変更', style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
                   const Text('・新しいパスワードを入力下さい\n同じものを「2回」入力下さい', style: TextStyle(fontSize: 12, color: Colors.grey)),
                   const SizedBox(height: 6),
                   
@@ -1325,18 +1649,19 @@ const lightGreenColor = Color(0xFF4CAF50);
               ),
             ),
     );
-}
-Widget _buildCheckOption(String title, bool value, ValueChanged<bool?> onChanged) {
-return Column(
-mainAxisSize: MainAxisSize.min,
-children: [
-Text(title, style: const TextStyle(fontSize: 13, fontWeight: FontWeight.bold)),
-Checkbox(
-value: value,
-onChanged: onChanged,
-materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
-),
-],
-);
-}
+  }
+
+  Widget _buildCheckOption(String title, bool value, ValueChanged<bool?> onChanged) {
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Text(title, style: const TextStyle(fontSize: 13, fontWeight: FontWeight.bold)),
+        Checkbox(
+          value: value,
+          onChanged: onChanged,
+          materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+        ),
+      ],
+    );
+  }
 }

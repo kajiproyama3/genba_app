@@ -226,9 +226,18 @@ class _AdminDashboardPageState extends State<AdminDashboardPage> {
 
   Widget _buildStatusDisplayWidget(dynamic statusVal) {
     final int status = statusVal is int ? statusVal : 1;
+    final bool isShipped = status == 5;
     final bool isApproved = status == 3;
-    final backgroundColor = isApproved ? Colors.yellow : Colors.white;
-    final borderColor = isApproved ? Colors.amber.shade800 : Colors.grey.shade500;
+
+    final Color backgroundColor = isShipped
+        ? const Color(0xFFE1BEE7)
+        : (isApproved ? Colors.yellow : Colors.white);
+    final Color borderColor = isShipped
+        ? Colors.purple.shade400
+        : (isApproved ? Colors.amber.shade800 : Colors.grey.shade500);
+    final String label = isShipped
+        ? '発送完了'
+        : (isApproved ? '手配完了' : '確認中');
 
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
@@ -238,7 +247,7 @@ class _AdminDashboardPageState extends State<AdminDashboardPage> {
         border: Border.all(color: borderColor, width: 1.2),
       ),
       child: Text(
-        isApproved ? '手配完了' : '確認中',
+        label,
         style: const TextStyle(
           fontSize: 11,
           fontWeight: FontWeight.bold,
