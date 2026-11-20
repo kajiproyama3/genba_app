@@ -25,7 +25,7 @@ class _SearchPageState extends State<SearchPage> {
   DateTime? _orderDueDateFrom;
   DateTime? _orderDueDateTo;
   bool _orderAsap = false;
-  int _orderLikeFilterMode = 0; // 0: 全て, 1: 手配完了, 2: 確認中
+  int _orderLikeFilterMode = 0; // 0: 全て, 1: 確認中, 2: 手配完了, 3: 発送完了
   final TextEditingController _orderItemController = TextEditingController();
 
   // --- 返却の検索条件 ---
@@ -175,10 +175,13 @@ class _SearchPageState extends State<SearchPage> {
       query = query.eq('fast', true);
     }
 
+    // 0: 全て, 1: 確認中, 2: 手配完了 (status=3), 3: 発送完了 (status=5)
     if (_orderLikeFilterMode == 1) {
-      query = query.eq('status', 3);
+      query = query.neq('status', 3).neq('status', 5);
     } else if (_orderLikeFilterMode == 2) {
-      query = query.neq('status', 3);
+      query = query.eq('status', 3);
+    } else if (_orderLikeFilterMode == 3) {
+      query = query.eq('status', 5);
     }
 
     query = _applyItemOrFilter(query, _orderItemController.text);
@@ -277,7 +280,36 @@ class _SearchPageState extends State<SearchPage> {
     _resetFields();
   }
 
-  // ★ 状態切替ボタン（文字のみ・背景色維持）
+  // ★ 受注用 状態切替ボタン（全て → 確認中 → 手配完了 → 発送完了）
+  Widget _buildOrderLikeFilterButton(int currentMode, VoidCallback onTap, Color borderColor) {
+    final labels = ['状態: 全て', '状態: 確認中', '状態: 手配完了', '状態: 発送完了'];
+    final colors = [
+      Colors.white,
+      Colors.grey.shade200,
+      Colors.amber.shade100,
+      const Color(0xFFE1BEE7),
+    ];
+
+    return InkWell(
+      onTap: onTap,
+      child: Container(
+        height: 36,
+        padding: const EdgeInsets.symmetric(horizontal: 12),
+        decoration: BoxDecoration(
+          color: colors[currentMode],
+          borderRadius: BorderRadius.circular(18),
+          border: Border.all(color: borderColor, width: 1.5),
+        ),
+        alignment: Alignment.center,
+        child: Text(
+          labels[currentMode],
+          style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Colors.black87),
+        ),
+      ),
+    );
+  }
+
+  // ★ 返却・故障／交換用 状態切替ボタン（従来通り）
   Widget _buildLikeFilterButton(int currentMode, VoidCallback onTap, Color borderColor) {
     final labels = ['状態: 全て', '状態: 手配完了', '状態: 確認中'];
     final colors = [Colors.white, Colors.amber.shade100, Colors.grey.shade200];
@@ -518,9 +550,9 @@ class _SearchPageState extends State<SearchPage> {
                             ),
                             const SizedBox(width: 8),
                             Expanded(
-                              child: _buildLikeFilterButton(
+                              child: _buildOrderLikeFilterButton(
                                 _orderLikeFilterMode,
-                                () => setState(() => _orderLikeFilterMode = (_orderLikeFilterMode + 1) % 3),
+                                () => setState(() => _orderLikeFilterMode = (_orderLikeFilterMode + 1) % 4),
                                 Colors.lightBlue.shade400,
                               ),
                             ),
