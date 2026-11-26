@@ -8,7 +8,18 @@ import 'package:flutter/foundation.dart' show kIsWeb, defaultTargetPlatform, Tar
 import 'package:file_picker/file_picker.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'dart:convert';
+import 'dart:io';
 import 'admin_session.dart';
+
+class _ExistingAttachmentItem {
+  String url;
+  String name;
+
+  _ExistingAttachmentItem({
+    required this.url,
+    required this.name,
+  });
+}
 
 class EditRepairPage extends StatefulWidget {
   final Map<String, dynamic> repairData;
@@ -25,7 +36,8 @@ class EditRepairPage extends StatefulWidget {
 }
 
 class _EditRepairPageState extends State<EditRepairPage> {
-  static const int maxFileSizeMB = 20;
+  static const int maxFileSizeMB = 100;
+  static const int maxAttachmentCount = 10;
 
   final _supabase = Supabase.instance.client;
 
@@ -45,10 +57,8 @@ class _EditRepairPageState extends State<EditRepairPage> {
   late TextEditingController _itemController;
   late TextEditingController _placeController;
 
-  String? _existingAttachmentUrl;
-  String? _existingAttachmentName;
-  bool _removeExistingAttachment = false;
-  PlatformFile? _newSelectedFile;
+  final List<_ExistingAttachmentItem> _existingAttachments = [];
+  final List<PlatformFile> _newSelectedFiles = [];
 
   bool _isLoading = true;
 
@@ -57,7 +67,7 @@ class _EditRepairPageState extends State<EditRepairPage> {
     super.initState();
     _itemController = TextEditingController(text: widget.repairData['item'] ?? '');
     _placeController = TextEditingController(text: widget.repairData['place'] ?? '');
-    
+
     _checkAndDeleteGuard();
   }
 
@@ -68,14 +78,52 @@ class _EditRepairPageState extends State<EditRepairPage> {
     return isMobilePlatform || isNarrowScreen;
   }
 
-  bool _isPreviewable(String fileName) {
+  void _parseExistingAttachments(String? rawUrls, String? rawNames) {
+    _existingAttachments.clear();
+    if (rawUrls == null || rawUrls.trim().isEmpty) return;
+
+    final urlList = rawUrls
+        .split('\n')
+        .map((s) => s.trim())
+        .where((s) => s.isNotEmpty)
+        .toList();
+    final nameList = (rawNames ?? '')
+        .split('\n')
+        .map((s) => s.trim())
+        .where((s) => s.isNotEmpty)
+        .toList();
+
+    for (int i = 0; i < urlList.length; i++) {
+      final fallbackName = '添付ファイル_${i + 1}';
+      final itemName = (i < nameList.length && nameList[i].isNotEmpty)
+          ? nameList[i]
+          : fallbackName;
+      _existingAttachments.add(
+        _ExistingAttachmentItem(url: urlList[i], name: itemName),
+      );
+    }
+  }
+
+  int get _totalAttachmentCount => _existingAttachments.length + _newSelectedFiles.length;
+
+  List<String> get _allAttachmentDisplayNames => [
+        ..._existingAttachments.map((e) => e.name),
+        ..._newSelectedFiles.map((f) => f.name),
+      ];
+
+  bool _isImageFile(String fileName) {
     final lower = fileName.toLowerCase();
-    return lower.endsWith('.pdf') ||
-        lower.endsWith('.jpg') ||
+    return lower.endsWith('.jpg') ||
         lower.endsWith('.jpeg') ||
         lower.endsWith('.png') ||
         lower.endsWith('.gif') ||
-        lower.endsWith('.webp') ||
+        lower.endsWith('.webp');
+  }
+
+  bool _isPreviewable(String fileName) {
+    final lower = fileName.toLowerCase();
+    return _isImageFile(lower) ||
+        lower.endsWith('.pdf') ||
         lower.endsWith('.txt');
   }
 
@@ -119,8 +167,11 @@ class _EditRepairPageState extends State<EditRepairPage> {
       _itemController.text = data['item'] ?? '';
       _placeController.text = data['place'] ?? '';
 
-      _existingAttachmentUrl = data['attachment_url'];
-      _existingAttachmentName = data['attachment_name'];
+      _parseExistingAttachments(
+        data['attachment_url']?.toString(),
+        data['attachment_name']?.toString(),
+      );
+      _newSelectedFiles.clear();
 
       if (mounted) setState(() => _isLoading = false);
     } catch (e) {
@@ -260,39 +311,102 @@ class _EditRepairPageState extends State<EditRepairPage> {
     return 'Windows/Native App';
   }
 
+  Future<void> _showMessageDialog(String title, String message) async {
+    if (!mounted) return;
+    await showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text(title),
+        content: Text(message),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('OK'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _showImagePreviewDialog(String url, String fileName) async {
+    if (!mounted) return;
+    await showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text(
+          fileName,
+          style: const TextStyle(fontSize: 14),
+          overflow: TextOverflow.ellipsis,
+        ),
+        content: SizedBox(
+          width: double.maxFinite,
+          height: 360,
+          child: InteractiveViewer(
+            child: Center(
+              child: Image.network(
+                url.trim(),
+                fit: BoxFit.contain,
+                loadingBuilder: (context, child, loadingProgress) {
+                  if (loadingProgress == null) return child;
+                  return const Center(child: CircularProgressIndicator());
+                },
+                errorBuilder: (context, error, stackTrace) {
+                  return const Center(
+                    child: Text(
+                      '画像のプレビューを表示できませんでした。\nダウンロードしてご確認ください。',
+                      textAlign: TextAlign.center,
+                    ),
+                  );
+                },
+              ),
+            ),
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('閉じる'),
+          ),
+        ],
+      ),
+    );
+  }
+
   Future<void> _openAttachment(String url, String fileName) async {
     if (!_isPreviewable(fileName)) {
-      if (mounted) {
-        await showDialog(
-          context: context,
-          builder: (ctx) => AlertDialog(
-            title: const Text('プレビュー'),
-            content: const Text('プレビュー出来ません。ダウンロードしてからご利用ください'),
-            actions: [
-              TextButton(
-                onPressed: () => Navigator.pop(ctx),
-                child: const Text('OK'),
-              ),
-            ],
-          ),
-        );
-      }
+      await _showMessageDialog(
+        'プレビュー',
+        'この形式はプレビューできません。ダウンロードしてからご利用ください。',
+      );
+      return;
+    }
+
+    if (_isImageFile(fileName)) {
+      await _showImagePreviewDialog(url, fileName);
       return;
     }
 
     try {
-      final uri = Uri.parse(url);
-      if (await canLaunchUrl(uri)) {
-        await launchUrl(uri, mode: LaunchMode.externalApplication);
+      final uri = Uri.parse(url.trim());
+      final launched = await launchUrl(uri, mode: LaunchMode.externalApplication);
+      if (!launched) {
+        await _showMessageDialog(
+          'プレビュー',
+          'プレビューを開けませんでした。ダウンロードしてからご利用ください。',
+        );
       }
     } catch (e) {
       debugPrint('プレビュー例外: $e');
+      await _showMessageDialog(
+        'プレビュー',
+        'プレビュー中にエラーが発生しました。ダウンロードしてご確認ください。',
+      );
     }
   }
 
   Future<void> _downloadAttachment(String url, String fileName) async {
     try {
-      final baseUri = Uri.parse(url);
+      final baseUri = Uri.parse(url.trim());
       final newParams = Map<String, String>.from(baseUri.queryParameters);
       newParams['download'] = fileName;
       final downloadUri = baseUri.replace(queryParameters: newParams);
@@ -307,6 +421,177 @@ class _EditRepairPageState extends State<EditRepairPage> {
     }
   }
 
+  Future<int> _resolveActualFileSize(PlatformFile file) async {
+    int actualSize = file.size;
+    if (!kIsWeb && actualSize <= 0 && file.path != null) {
+      try {
+        actualSize = await File(file.path!).length();
+      } catch (_) {}
+    }
+    return actualSize;
+  }
+
+  Future<void> _deleteCachedFileIfNeeded(PlatformFile file) async {
+    if (!kIsWeb && file.path != null) {
+      try {
+        final cachedFile = File(file.path!);
+        if (await cachedFile.exists()) {
+          await cachedFile.delete();
+        }
+      } catch (_) {}
+    }
+  }
+
+  Future<void> _showSizeLimitErrorDialog(List<String> oversizedNames) async {
+    if (!context.mounted) return;
+    await showDialog(
+      context: context,
+      builder: (errCtx) => AlertDialog(
+        title: const Text('エラー'),
+        content: Text('${maxFileSizeMB}MBを超えるファイルは添付出来ません：\n・${oversizedNames.join('\n・')}'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(errCtx),
+            child: const Text('OK'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _replaceExistingAttachmentAt(int index, StateSetter setDialogState) async {
+    try {
+      final result = await FilePicker.platform.pickFiles(
+        allowMultiple: false,
+        withData: kIsWeb,
+      );
+      if (result == null || result.files.isEmpty) return;
+
+      final file = result.files.first;
+      final actualSize = await _resolveActualFileSize(file);
+      if (actualSize > maxFileSizeMB * 1024 * 1024) {
+        await _deleteCachedFileIfNeeded(file);
+        await _showSizeLimitErrorDialog([file.name]);
+        return;
+      }
+
+      setState(() {
+        _existingAttachments.removeAt(index);
+        _newSelectedFiles.add(file);
+      });
+      setDialogState(() {});
+    } catch (e) {
+      debugPrint('個別変更エラー: $e');
+    }
+  }
+
+  Future<void> _replaceNewAttachmentAt(int index, StateSetter setDialogState) async {
+    try {
+      final result = await FilePicker.platform.pickFiles(
+        allowMultiple: false,
+        withData: kIsWeb,
+      );
+      if (result == null || result.files.isEmpty) return;
+
+      final file = result.files.first;
+      final actualSize = await _resolveActualFileSize(file);
+      if (actualSize > maxFileSizeMB * 1024 * 1024) {
+        await _deleteCachedFileIfNeeded(file);
+        await _showSizeLimitErrorDialog([file.name]);
+        return;
+      }
+
+      setState(() {
+        _newSelectedFiles[index] = file;
+      });
+      setDialogState(() {});
+    } catch (e) {
+      debugPrint('新規ファイル変更エラー: $e');
+    }
+  }
+
+  Future<void> _addMultipleAttachments(StateSetter setDialogState) async {
+    final remaining = maxAttachmentCount - _totalAttachmentCount;
+    if (remaining <= 0) {
+      if (context.mounted) {
+        await showDialog(
+          context: context,
+          builder: (errCtx) => AlertDialog(
+            title: const Text('添付上限'),
+            content: const Text('添付ファイルは最大$maxAttachmentCount個までです。'),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(errCtx),
+                child: const Text('OK'),
+              ),
+            ],
+          ),
+        );
+      }
+      return;
+    }
+
+    try {
+      final result = await FilePicker.platform.pickFiles(
+        allowMultiple: true,
+        withData: kIsWeb,
+      );
+      if (result == null || result.files.isEmpty) return;
+
+      final maxBytes = maxFileSizeMB * 1024 * 1024;
+      final List<PlatformFile> validFiles = [];
+      final List<String> oversizedNames = [];
+      bool countExceeded = false;
+
+      for (final file in result.files) {
+        final actualSize = await _resolveActualFileSize(file);
+        if (actualSize > maxBytes) {
+          oversizedNames.add(file.name);
+          await _deleteCachedFileIfNeeded(file);
+          continue;
+        }
+        if (_totalAttachmentCount + validFiles.length >= maxAttachmentCount) {
+          countExceeded = true;
+          continue;
+        }
+        validFiles.add(file);
+      }
+
+      if (validFiles.isNotEmpty) {
+        setState(() {
+          _newSelectedFiles.addAll(validFiles);
+        });
+        setDialogState(() {});
+      }
+
+      if ((oversizedNames.isNotEmpty || countExceeded) && context.mounted) {
+        final List<String> messages = [];
+        if (oversizedNames.isNotEmpty) {
+          messages.add('${maxFileSizeMB}MBを超えるファイルは添付出来ません：\n・${oversizedNames.join('\n・')}');
+        }
+        if (countExceeded) {
+          messages.add('添付ファイルは最大$maxAttachmentCount個までのため、超過分は追加されませんでした。');
+        }
+
+        await showDialog(
+          context: context,
+          builder: (errCtx) => AlertDialog(
+            title: const Text('エラー'),
+            content: Text(messages.join('\n\n')),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(errCtx),
+                child: const Text('OK'),
+              ),
+            ],
+          ),
+        );
+      }
+    } catch (e) {
+      debugPrint('ファイル選択エラー: $e');
+    }
+  }
+
   Future<void> _showAttachmentDialog() async {
     final bool isMobile = _isMobileDevice(context);
 
@@ -315,146 +600,173 @@ class _EditRepairPageState extends State<EditRepairPage> {
       builder: (ctx) {
         return StatefulBuilder(
           builder: (context, setDialogState) {
-            final bool hasExisting = _existingAttachmentUrl != null &&
-                _existingAttachmentUrl!.isNotEmpty &&
-                !_removeExistingAttachment;
-            final bool hasAnyFile = _newSelectedFile != null || hasExisting;
+            final bool hasAnyFile = _totalAttachmentCount > 0;
 
             return AlertDialog(
               title: const Text('ファイルの添付'),
-              content: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  if (_newSelectedFile != null) ...[
-                    Row(
-                      children: [
-                        const Icon(Icons.insert_drive_file, color: Colors.orange),
-                        const SizedBox(width: 8),
-                        Expanded(
-                          child: Text(
-                            _newSelectedFile!.name,
-                            overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(fontSize: 13),
-                          ),
+              content: SizedBox(
+                width: 420,
+                child: SingleChildScrollView(
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      if (!hasAnyFile)
+                        const Text(
+                          'ファイルが選択されていません',
+                          style: TextStyle(fontSize: 13, color: Colors.black54),
                         ),
-                        IconButton(
-                          icon: const Icon(Icons.delete, color: Colors.red),
-                          tooltip: '削除',
-                          onPressed: () {
-                            setState(() => _newSelectedFile = null);
-                            setDialogState(() {});
-                          },
-                        ),
-                      ],
-                    ),
-                    Text(
-                      '${(_newSelectedFile!.size / 1024 / 1024).toStringAsFixed(2)} MB',
-                      style: const TextStyle(fontSize: 11, color: Colors.grey),
-                    ),
-                  ] else if (hasExisting) ...[
-                    Row(
-                      children: [
-                        const Icon(Icons.insert_drive_file, color: Colors.green),
-                        const SizedBox(width: 8),
-                        Expanded(
-                          child: Text(
-                            _existingAttachmentName ?? '既存の添付ファイル',
-                            overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(fontSize: 13),
-                          ),
-                        ),
-                        IconButton(
-                          icon: const Icon(Icons.visibility, color: Color(0xFFFF9800)),
-                          tooltip: 'プレビュー',
-                          onPressed: () => _openAttachment(
-                            _existingAttachmentUrl!,
-                            _existingAttachmentName ?? 'preview_file',
-                          ),
-                        ),
-                        if (!isMobile)
-                          IconButton(
-                            icon: const Icon(Icons.download, color: Color(0xFFFF9800)),
-                            tooltip: 'ダウンロード',
-                            onPressed: () => _downloadAttachment(
-                              _existingAttachmentUrl!,
-                              _existingAttachmentName ?? 'download_file',
-                            ),
-                          ),
-                        IconButton(
-                          icon: const Icon(Icons.delete, color: Colors.red),
-                          tooltip: '削除',
-                          onPressed: () {
-                            setState(() {
-                              _removeExistingAttachment = true;
-                              _existingAttachmentUrl = null;
-                              _existingAttachmentName = null;
-                            });
-                            setDialogState(() {});
-                          },
-                        ),
-                      ],
-                    ),
-                  ] else ...[
-                    const Text(
-                      'ファイルが選択されていません',
-                      style: TextStyle(fontSize: 13, color: Colors.black54),
-                    ),
-                  ],
-                  const SizedBox(height: 16),
-                  Center(
-                    child: ElevatedButton.icon(
-                      icon: const Icon(Icons.attach_file, size: 16),
-                      label: Text(hasAnyFile ? '変更' : 'ファイルを選択'),
-                      style: ElevatedButton.styleFrom(
-                        backgroundColor: Colors.white,
-                        foregroundColor: const Color(0xFFFF9800),
-                        side: const BorderSide(color: Color(0xFFFF9800)),
-                      ),
-                      onPressed: () async {
-                        try {
-                          final result = await FilePicker.platform.pickFiles(withData: true);
-                          if (result != null && result.files.isNotEmpty) {
-                            final file = result.files.first;
-                            final maxBytes = maxFileSizeMB * 1024 * 1024;
-                            if (file.size > maxBytes) {
-                              if (mounted) {
-                                await showDialog(
-                                  context: context,
-                                  builder: (errCtx) => AlertDialog(
-                                    title: const Text('エラー'),
-                                    content: const Text('20MBを超えるファイルは添付出来ません'),
-                                    actions: [
-                                      TextButton(
-                                        onPressed: () => Navigator.pop(errCtx),
-                                        child: const Text('OK'),
-                                      ),
-                                    ],
-                                  ),
-                                );
-                              }
-                              return;
-                            }
 
-                            setState(() {
-                              _newSelectedFile = file;
-                              _removeExistingAttachment = false;
-                            });
-                            setDialogState(() {});
-                          }
-                        } catch (e) {
-                          if (mounted) {
-                            ScaffoldMessenger.of(context).showSnackBar(
-                              SnackBar(content: Text('ファイル選択エラー: $e')),
-                            );
-                          }
-                        }
-                      },
-                    ),
+                      // 既存添付ファイル一覧
+                      ...List.generate(_existingAttachments.length, (index) {
+                        final item = _existingAttachments[index];
+                        return Container(
+                          margin: const EdgeInsets.only(bottom: 8),
+                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+                          decoration: BoxDecoration(
+                            color: Colors.grey[50],
+                            border: Border.all(color: Colors.grey.shade300),
+                            borderRadius: BorderRadius.circular(6),
+                          ),
+                          child: Row(
+                            children: [
+                              const Icon(Icons.insert_drive_file, color: Colors.green, size: 20),
+                              const SizedBox(width: 6),
+                              Expanded(
+                                child: Text(
+                                  item.name,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(fontSize: 13),
+                                ),
+                              ),
+                              IconButton(
+                                icon: const Icon(Icons.visibility, color: Color(0xFFFF9800), size: 20),
+                                tooltip: 'プレビュー',
+                                constraints: const BoxConstraints(),
+                                padding: const EdgeInsets.symmetric(horizontal: 6),
+                                onPressed: () => _openAttachment(item.url, item.name),
+                              ),
+                              if (!isMobile)
+                                IconButton(
+                                  icon: const Icon(Icons.download, color: Color(0xFFFF9800), size: 20),
+                                  tooltip: 'ダウンロード',
+                                  constraints: const BoxConstraints(),
+                                  padding: const EdgeInsets.symmetric(horizontal: 6),
+                                  onPressed: () => _downloadAttachment(item.url, item.name),
+                                ),
+                              TextButton(
+                                style: TextButton.styleFrom(
+                                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+                                  minimumSize: Size.zero,
+                                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                                ),
+                                onPressed: () => _replaceExistingAttachmentAt(index, setDialogState),
+                                child: const Text('変更', style: TextStyle(fontSize: 12, color: Color(0xFFFF9800))),
+                              ),
+                              IconButton(
+                                icon: const Icon(Icons.delete, color: Colors.red, size: 20),
+                                tooltip: '削除',
+                                constraints: const BoxConstraints(),
+                                padding: const EdgeInsets.only(left: 4),
+                                onPressed: () {
+                                  setState(() {
+                                    _existingAttachments.removeAt(index);
+                                  });
+                                  setDialogState(() {});
+                                },
+                              ),
+                            ],
+                          ),
+                        );
+                      }),
+
+                      // 新規追加ファイル一覧
+                      ...List.generate(_newSelectedFiles.length, (index) {
+                        final file = _newSelectedFiles[index];
+                        final sizeMb = (file.size / 1024 / 1024).toStringAsFixed(2);
+                        return Container(
+                          margin: const EdgeInsets.only(bottom: 8),
+                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+                          decoration: BoxDecoration(
+                            color: Colors.orange.shade50.withOpacity(0.45),
+                            border: Border.all(color: Colors.orange.shade200),
+                            borderRadius: BorderRadius.circular(6),
+                          ),
+                          child: Row(
+                            children: [
+                              const Icon(Icons.insert_drive_file, color: Color(0xFFFF9800), size: 20),
+                              const SizedBox(width: 6),
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      file.name,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: const TextStyle(fontSize: 13),
+                                    ),
+                                    Text(
+                                      '新規追加 ($sizeMb MB)',
+                                      style: const TextStyle(fontSize: 11, color: Colors.grey),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                              TextButton(
+                                style: TextButton.styleFrom(
+                                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+                                  minimumSize: Size.zero,
+                                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                                ),
+                                onPressed: () => _replaceNewAttachmentAt(index, setDialogState),
+                                child: const Text('変更', style: TextStyle(fontSize: 12, color: Color(0xFFFF9800))),
+                              ),
+                              IconButton(
+                                icon: const Icon(Icons.delete, color: Colors.red, size: 20),
+                                tooltip: '削除',
+                                constraints: const BoxConstraints(),
+                                padding: const EdgeInsets.only(left: 4),
+                                onPressed: () {
+                                  setState(() {
+                                    _newSelectedFiles.removeAt(index);
+                                  });
+                                  setDialogState(() {});
+                                },
+                              ),
+                            ],
+                          ),
+                        );
+                      }),
+
+                      const SizedBox(height: 12),
+                      if (_totalAttachmentCount < maxAttachmentCount)
+                        Center(
+                          child: ElevatedButton.icon(
+                            icon: const Icon(Icons.attach_file, size: 16),
+                            label: Text(hasAnyFile ? '添付を追加' : 'ファイルを選択'),
+                            style: ElevatedButton.styleFrom(
+                              backgroundColor: Colors.white,
+                              foregroundColor: const Color(0xFFFF9800),
+                              side: const BorderSide(color: Color(0xFFFF9800)),
+                            ),
+                            onPressed: () => _addMultipleAttachments(setDialogState),
+                          ),
+                        )
+                      else
+                        const Center(
+                          child: Text(
+                            '添付上限（$maxAttachmentCount件）に達しています',
+                            style: TextStyle(fontSize: 12, color: Colors.black54),
+                          ),
+                        ),
+                      const SizedBox(height: 8),
+                      Text(
+                        '※上限: 1ファイル${maxFileSizeMB}MB・最大${maxAttachmentCount}個',
+                        style: const TextStyle(fontSize: 11, color: Colors.grey),
+                      ),
+                    ],
                   ),
-                  const SizedBox(height: 8),
-                  Text('※上限: ${maxFileSizeMB}MB', style: const TextStyle(fontSize: 11, color: Colors.grey)),
-                ],
+                ),
               ),
               actions: [
                 TextButton(
@@ -509,25 +821,40 @@ class _EditRepairPageState extends State<EditRepairPage> {
       final String ipAddress = await _getIpAddress();
       final String userAgent = _getUserAgent();
 
-      String? attachmentUrl = _existingAttachmentUrl;
-      String? attachmentName = _existingAttachmentName;
+      final List<String> finalUrls = _existingAttachments.map((e) => e.url).toList();
+      final List<String> finalNames = _existingAttachments.map((e) => e.name).toList();
 
-      if (_removeExistingAttachment) {
-        attachmentUrl = null;
-        attachmentName = null;
-      }
+      for (int i = 0; i < _newSelectedFiles.length; i++) {
+        final file = _newSelectedFiles[i];
 
-      if (_newSelectedFile != null && _newSelectedFile!.bytes != null) {
-        final extension = _newSelectedFile!.name.contains('.')
-            ? _newSelectedFile!.name.split('.').last
+        final extension = file.name.contains('.')
+            ? file.name.split('.').last
             : '';
-        final safeFileName = '${DateTime.now().millisecondsSinceEpoch}_file${extension.isNotEmpty ? '.$extension' : ''}';
+        final safeFileName =
+            '${DateTime.now().millisecondsSinceEpoch}_${i}_file${extension.isNotEmpty ? '.$extension' : ''}';
         final path = 'repairs/$safeFileName';
 
-        await _supabase.storage.from('attachments').uploadBinary(path, _newSelectedFile!.bytes!);
-        attachmentUrl = _supabase.storage.from('attachments').getPublicUrl(path);
-        attachmentName = _newSelectedFile!.name;
+        if (kIsWeb) {
+          if (file.bytes == null) continue;
+          await _supabase.storage.from('attachments').uploadBinary(path, file.bytes!);
+        } else {
+          if (file.bytes != null) {
+            await _supabase.storage.from('attachments').uploadBinary(path, file.bytes!);
+          } else if (file.path != null) {
+            await _supabase.storage.from('attachments').upload(path, File(file.path!));
+          } else {
+            continue;
+          }
+        }
+
+        final publicUrl = _supabase.storage.from('attachments').getPublicUrl(path);
+
+        finalUrls.add(publicUrl);
+        finalNames.add(file.name);
       }
+
+      final String? attachmentUrl = finalUrls.isNotEmpty ? finalUrls.join('\n') : null;
+      final String? attachmentName = finalNames.isNotEmpty ? finalNames.join('\n') : null;
 
       final String? targetAdminName = widget.isManager
           ? AdminSession().currentAdminName
@@ -560,6 +887,12 @@ class _EditRepairPageState extends State<EditRepairPage> {
         if (_isReturn) types.add('返却');
         final String typeText = types.isNotEmpty ? types.join(', ') : '未指定';
 
+        final String attachmentNotice = finalNames.isEmpty
+            ? ''
+            : (finalNames.length == 1
+                ? '添付あり: ${finalNames.first}\n'
+                : '添付あり（${finalNames.length}件）:\n${finalNames.join('\n')}\n');
+
         final String chatMessage =
             "[To:11546460]担当者（山本治）\n"
             "[info][title]故障／交換依頼編集通知[/title]"
@@ -569,7 +902,7 @@ class _EditRepairPageState extends State<EditRepairPage> {
             "希望日：${_preferredDate != null ? dateFormat.format(_preferredDate!) : '未指定'}\n"
             "区分：$typeText\n"
             "$fastNotice\n"
-            "${attachmentUrl != null ? '添付あり: $attachmentName' : ''}\n"
+            "$attachmentNotice"
             "[/info]";
 
         await _supabase.functions.invoke(
@@ -691,10 +1024,8 @@ class _EditRepairPageState extends State<EditRepairPage> {
     const buttonTextColor = Colors.black;
 
     final bool isMobile = _isMobileDevice(context);
-    final bool hasExisting = _existingAttachmentUrl != null &&
-        _existingAttachmentUrl!.isNotEmpty &&
-        !_removeExistingAttachment;
-    final bool hasAnyFile = _newSelectedFile != null || hasExisting;
+    final displayNames = _allAttachmentDisplayNames;
+    final bool hasAnyFile = displayNames.isNotEmpty;
 
     return Scaffold(
       backgroundColor: const Color(0xFFFFF3E0),
@@ -879,56 +1210,75 @@ class _EditRepairPageState extends State<EditRepairPage> {
                       borderRadius: BorderRadius.circular(8),
                       border: Border.all(color: Colors.grey.shade400),
                     ),
-                    child: Row(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              const Text('添付ファイル', style: TextStyle(fontSize: 13, fontWeight: FontWeight.bold)),
-                              const SizedBox(height: 4),
-                              Text(
-                                _newSelectedFile != null
-                                    ? '選択中: ${_newSelectedFile!.name}'
-                                    : (hasExisting
-                                        ? '添付済: ${_existingAttachmentName ?? "ファイル"}'
-                                        : '添付ファイルなし'),
-                                style: const TextStyle(fontSize: 13, color: Colors.black54),
+                        Row(
+                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                          children: [
+                            const Text('添付ファイル', style: TextStyle(fontSize: 13, fontWeight: FontWeight.bold)),
+                            ElevatedButton.icon(
+                              onPressed: _showAttachmentDialog,
+                              icon: const Icon(Icons.attach_file, size: 16),
+                              label: Text(hasAnyFile ? '変更' : '添付'),
+                              style: ElevatedButton.styleFrom(
+                                backgroundColor: Colors.white,
+                                foregroundColor: const Color(0xFFFF9800),
+                                side: const BorderSide(color: Color(0xFFFF9800)),
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 6),
+                        if (!hasAnyFile)
+                          const Text(
+                            '添付ファイルなし',
+                            style: TextStyle(fontSize: 13, color: Colors.black54),
+                          )
+                        else ...[
+                          ...List.generate(_existingAttachments.length, (index) {
+                            final item = _existingAttachments[index];
+                            return Padding(
+                              padding: const EdgeInsets.only(bottom: 4),
+                              child: Row(
+                                children: [
+                                  Expanded(
+                                    child: Text(
+                                      item.name,
+                                      style: const TextStyle(fontSize: 13, color: Colors.black87),
+                                      overflow: TextOverflow.ellipsis,
+                                    ),
+                                  ),
+                                  IconButton(
+                                    icon: const Icon(Icons.visibility, color: Color(0xFFFF9800), size: 20),
+                                    tooltip: 'プレビュー',
+                                    constraints: const BoxConstraints(),
+                                    padding: const EdgeInsets.symmetric(horizontal: 6),
+                                    onPressed: () => _openAttachment(item.url, item.name),
+                                  ),
+                                  if (!isMobile)
+                                    IconButton(
+                                      icon: const Icon(Icons.download, color: Color(0xFFFF9800), size: 20),
+                                      tooltip: 'ダウンロード',
+                                      constraints: const BoxConstraints(),
+                                      padding: const EdgeInsets.only(left: 4),
+                                      onPressed: () => _downloadAttachment(item.url, item.name),
+                                    ),
+                                ],
+                              ),
+                            );
+                          }),
+                          ..._newSelectedFiles.map((file) {
+                            return Padding(
+                              padding: const EdgeInsets.only(bottom: 4),
+                              child: Text(
+                                '${file.name}（新規・未保存）',
+                                style: const TextStyle(fontSize: 13, color: Colors.blue),
                                 overflow: TextOverflow.ellipsis,
                               ),
-                            ],
-                          ),
-                        ),
-                        if (hasExisting && _newSelectedFile == null) ...[
-                          IconButton(
-                            icon: const Icon(Icons.visibility, color: Color(0xFFFF9800)),
-                            tooltip: 'プレビュー',
-                            onPressed: () => _openAttachment(
-                              _existingAttachmentUrl!,
-                              _existingAttachmentName ?? 'preview_file',
-                            ),
-                          ),
-                          if (!isMobile)
-                            IconButton(
-                              icon: const Icon(Icons.download, color: Color(0xFFFF9800)),
-                              tooltip: 'ダウンロード',
-                              onPressed: () => _downloadAttachment(
-                                _existingAttachmentUrl!,
-                                _existingAttachmentName ?? 'download_file',
-                              ),
-                            ),
+                            );
+                          }),
                         ],
-                        const SizedBox(width: 4),
-                        ElevatedButton.icon(
-                          onPressed: _showAttachmentDialog,
-                          icon: const Icon(Icons.attach_file, size: 16),
-                          label: Text(hasAnyFile ? '変更' : '添付'),
-                          style: ElevatedButton.styleFrom(
-                            backgroundColor: Colors.white,
-                            foregroundColor: const Color(0xFFFF9800),
-                            side: const BorderSide(color: Color(0xFFFF9800)),
-                          ),
-                        ),
                       ],
                     ),
                   ),

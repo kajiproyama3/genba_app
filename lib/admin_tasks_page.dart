@@ -257,9 +257,9 @@ class _AdminTasksPageState extends State<AdminTasksPage> {
             .from('manager_target_sites')
             .select('site_name')
             .eq('manager_id', mgr['id']);
-        
+
         List<String> sites = List<String>.from(sitesRes.map((s) => s['site_name'].toString()));
-        
+
         combined.add({
           ...mgr,
           'target_sites': sites,
@@ -281,6 +281,19 @@ class _AdminTasksPageState extends State<AdminTasksPage> {
   // ★ 空白（全角・半角）を除外した正規化用文字列取得関数
   String _normalizeName(String name) {
     return name.replaceAll(RegExp(r'\s+'), '');
+  }
+
+  // ★ 全角数字（０〜９）を半角数字（0〜9）に変換する関数
+  String _toHalfWidthDigits(String input) {
+    const fullWidth = '０１２３４５６７８９';
+    const halfWidth = '0123456789';
+    final buffer = StringBuffer();
+    for (final ch in input.runes) {
+      final charStr = String.fromCharCode(ch);
+      final idx = fullWidth.indexOf(charStr);
+      buffer.write(idx != -1 ? halfWidth[idx] : charStr);
+    }
+    return buffer.toString();
   }
 
   // 「追加」ボタン処理（新規作成）
@@ -521,7 +534,7 @@ class _AdminTasksPageState extends State<AdminTasksPage> {
 
   Future<void> _addShippingCompany() async {
     final name = _shippingCompanyNameController.text.trim();
-    final sortOrderStr = _sortOrderController.text.trim();
+    final rawSortOrder = _sortOrderController.text.trim();
 
     if (name.isEmpty) {
       _showSnackBar('運送業者名を入力してください');
@@ -529,21 +542,20 @@ class _AdminTasksPageState extends State<AdminTasksPage> {
     }
 
     // 重複チェック
-    final isDuplicate = _shippingCompanyList.any((c) => _normalizeName(c['name'] ?? '') == _normalizeName(name));
+    final isDuplicate = _shippingCompanyList
+        .any((c) => _normalizeName(c['name'] ?? '') == _normalizeName(name));
     if (isDuplicate) {
       _showSnackBar('その運送業者は既に登録されています');
       return;
     }
 
-    // 未入力時は既存最大値 + 10（初回は10）を自動設定
-    int defaultOrder = 10;
-    if (_shippingCompanyList.isNotEmpty) {
-      final maxOrder = _shippingCompanyList
-          .map((e) => (e['sort_order'] as int?) ?? 0)
-          .reduce((a, b) => a > b ? a : b);
-      defaultOrder = maxOrder + 10;
+    // ★ 表示順は必須・数字（半角／全角）チェック（空欄・英字・記号などはエラー）
+    final normalizedOrder = _toHalfWidthDigits(rawSortOrder);
+    if (normalizedOrder.isEmpty || !RegExp(r'^\d+$').hasMatch(normalizedOrder)) {
+      _showSnackBar('表示順は数字（半角・全角）で入力してください');
+      return;
     }
-    final int sortOrder = sortOrderStr.isEmpty ? defaultOrder : (int.tryParse(sortOrderStr) ?? defaultOrder);
+    final int sortOrder = int.parse(normalizedOrder);
 
     setState(() => _isLoading = true);
     try {
@@ -551,7 +563,7 @@ class _AdminTasksPageState extends State<AdminTasksPage> {
         'name': name,
         'sort_order': sortOrder,
       });
-      _showSnackBar('運送業者「$name」（順序: $sortOrder）を追加しました');
+      _showSnackBar('運送業者「$name」（表示順: $sortOrder）を追加しました');
       await _fetchShippingCompanies();
     } catch (e) {
       _showSnackBar('追加に失敗しました: $e');
@@ -567,20 +579,25 @@ class _AdminTasksPageState extends State<AdminTasksPage> {
     }
 
     final name = _shippingCompanyNameController.text.trim();
-    final sortOrderStr = _sortOrderController.text.trim();
+    final rawSortOrder = _sortOrderController.text.trim();
 
     if (name.isEmpty) {
       _showSnackBar('運送業者名を入力してください');
       return;
     }
 
-    final int? sortOrder = int.tryParse(sortOrderStr);
-    if (sortOrder == null) {
-      _showSnackBar('並び順には半角数字を入力してください');
+    // ★ 表示順は必須・数字（半角／全角）チェック（空欄・英字・記号などはエラー）
+    final normalizedOrder = _toHalfWidthDigits(rawSortOrder);
+    if (normalizedOrder.isEmpty || !RegExp(r'^\d+$').hasMatch(normalizedOrder)) {
+      _showSnackBar('表示順は数字（半角・全角）で入力してください');
       return;
     }
+    final int sortOrder = int.parse(normalizedOrder);
 
-    final confirm = await _showDialog('更新確認', '運送業者「$name」（順序: $sortOrder）に更新してもよろしいですか？');
+    final confirm = await _showDialog(
+      '更新確認',
+      '運送業者「$name」（表示順: $sortOrder）に更新してもよろしいですか？',
+    );
     if (confirm != true) return;
 
     setState(() => _isLoading = true);
@@ -635,7 +652,7 @@ class _AdminTasksPageState extends State<AdminTasksPage> {
         .select('name')
         .eq('is_deleted', false)
         .order('name', ascending: true);
-    
+
     final List<String> siteNames = List<String>.from(sitesRes.map((s) => s['name'].toString()));
 
     final List<TextCellValue> headerRow = [
@@ -665,7 +682,7 @@ class _AdminTasksPageState extends State<AdminTasksPage> {
           .from('manager_target_sites')
           .select('site_name')
           .eq('manager_id', managerId);
-      
+
       final Set<String> assignedSites = Set<String>.from(sitesForMgrRes.map((s) => s['site_name'].toString()));
 
       final bool isAllSites = assignedSites.contains('全現場');
@@ -865,7 +882,7 @@ class _AdminTasksPageState extends State<AdminTasksPage> {
           },
         );
       }
-      
+
       if (_chkMessages) {
         final data = await _supabase.from('messages').select();
         _addFormattedSheet(
@@ -943,7 +960,7 @@ class _AdminTasksPageState extends State<AdminTasksPage> {
           columnMap: {
             'id': 'No',
             'name': '運送業者名',
-            'sort_order': '並び順',
+            'sort_order': '表示順',
             'created_at': '作成日時',
           },
           dateTimeFields: ['created_at'],
@@ -1412,52 +1429,56 @@ class _AdminTasksPageState extends State<AdminTasksPage> {
                   const Text('【担当現場を選択（複数可）】', style: TextStyle(fontSize: 13, fontWeight: FontWeight.bold)),
                   const SizedBox(height: 4),
 
+                  // ★ ListTile background color 警告解消のため Material で白背景を指定
                   Container(
                     height: 150,
-                    padding: const EdgeInsets.all(8),
-                    decoration: BoxDecoration(color: Colors.white, border: Border.all(color: Colors.grey)),
-                    child: ListView(
-                      children: [
-                        CheckboxListTile(
-                          title: const Text('全現場'),
-                          value: _selectedTargetSites.contains('全現場'),
-                          onChanged: (bool? val) {
-                            setState(() {
-                              if (val == true) {
-                                _selectedTargetSites = ['全現場'];
-                              } else {
-                                _selectedTargetSites.remove('全現場');
-                              }
-                            });
-                          },
-                          dense: true,
-                          controlAffinity: ListTileControlAffinity.leading,
-                          contentPadding: EdgeInsets.zero,
-                        ),
-                        const Divider(height: 4),
-                        ..._siteList.map((site) {
-                          final siteName = site['name'].toString();
-                          return CheckboxListTile(
-                            title: Text(siteName),
-                            value: _selectedTargetSites.contains(siteName),
+                    decoration: BoxDecoration(border: Border.all(color: Colors.grey)),
+                    child: Material(
+                      color: Colors.white,
+                      child: ListView(
+                        padding: const EdgeInsets.all(8),
+                        children: [
+                          CheckboxListTile(
+                            title: const Text('全現場'),
+                            value: _selectedTargetSites.contains('全現場'),
                             onChanged: (bool? val) {
                               setState(() {
-                                if (_selectedTargetSites.contains('全現場')) {
-                                  _selectedTargetSites.remove('全現場');
-                                }
                                 if (val == true) {
-                                  _selectedTargetSites.add(siteName);
+                                  _selectedTargetSites = ['全現場'];
                                 } else {
-                                  _selectedTargetSites.remove(siteName);
+                                  _selectedTargetSites.remove('全現場');
                                 }
                               });
                             },
                             dense: true,
                             controlAffinity: ListTileControlAffinity.leading,
                             contentPadding: EdgeInsets.zero,
-                          );
-                        }),
-                      ],
+                          ),
+                          const Divider(height: 4),
+                          ..._siteList.map((site) {
+                            final siteName = site['name'].toString();
+                            return CheckboxListTile(
+                              title: Text(siteName),
+                              value: _selectedTargetSites.contains(siteName),
+                              onChanged: (bool? val) {
+                                setState(() {
+                                  if (_selectedTargetSites.contains('全現場')) {
+                                    _selectedTargetSites.remove('全現場');
+                                  }
+                                  if (val == true) {
+                                    _selectedTargetSites.add(siteName);
+                                  } else {
+                                    _selectedTargetSites.remove(siteName);
+                                  }
+                                });
+                              },
+                              dense: true,
+                              controlAffinity: ListTileControlAffinity.leading,
+                              contentPadding: EdgeInsets.zero,
+                            );
+                          }),
+                        ],
+                      ),
                     ),
                   ),
                   const SizedBox(height: 8),
@@ -1480,12 +1501,12 @@ class _AdminTasksPageState extends State<AdminTasksPage> {
 
                   const SizedBox(height: 20),
 
-                  // --- ★ ⑤ 運送業者追加・削除・並び順変更 ---
-                  const Text('⑤運送業者追加・削除・並び順変更', style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
+                  // --- ★ ⑤ 運送業者追加・削除・表示順変更 ---
+                  const Text('⑤運送業者追加・削除・表示順変更', style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
                   const SizedBox(height: 2),
                   const Center(
                     child: Text(
-                      '運送業者と並び順(数字)を入力して「追加」、\nもしくはプルダウンから選んで順序変更し「更新」または「削除」',
+                      '運送業者と表示順(数字)を入力して「追加」、\nもしくはプルダウンから選んで表示順変更し「更新」または「削除」',
                       style: TextStyle(fontSize: 11),
                       textAlign: TextAlign.center,
                     ),
@@ -1510,7 +1531,7 @@ class _AdminTasksPageState extends State<AdminTasksPage> {
                         ),
                       ),
                       const SizedBox(width: 6),
-                      // 並び順
+                      // 表示順
                       Expanded(
                         flex: 1,
                         child: Container(
@@ -1520,7 +1541,7 @@ class _AdminTasksPageState extends State<AdminTasksPage> {
                             controller: _sortOrderController,
                             keyboardType: TextInputType.number,
                             decoration: const InputDecoration(
-                              labelText: '順序',
+                              labelText: '表示順',
                               border: OutlineInputBorder(),
                               contentPadding: EdgeInsets.symmetric(horizontal: 8),
                             ),
@@ -1556,7 +1577,7 @@ class _AdminTasksPageState extends State<AdminTasksPage> {
                               items: _shippingCompanyList.map((company) {
                                 return DropdownMenuItem<String>(
                                   value: company['id'].toString(),
-                                  child: Text('${company['name']} （順序: ${company['sort_order']}）'),
+                                  child: Text('${company['name']} （表示順: ${company['sort_order']}）'),
                                 );
                               }).toList(),
                               onChanged: (val) {
@@ -1609,7 +1630,7 @@ class _AdminTasksPageState extends State<AdminTasksPage> {
                   const Text('⑥パスワード変更', style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
                   const Text('・新しいパスワードを入力下さい\n同じものを「2回」入力下さい', style: TextStyle(fontSize: 12, color: Colors.grey)),
                   const SizedBox(height: 6),
-                  
+
                   Container(
                     height: 42,
                     color: Colors.white,
@@ -1620,7 +1641,7 @@ class _AdminTasksPageState extends State<AdminTasksPage> {
                     ),
                   ),
                   const SizedBox(height: 6),
-                  
+
                   Container(
                     height: 42,
                     color: Colors.white,

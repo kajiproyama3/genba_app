@@ -4,7 +4,7 @@ import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'home_page.dart';
 import 'config/env.dart';
-import 'test_icon_page.dart'; // ★1. 追記
+import 'config/maintenance_config.dart';
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -43,9 +43,13 @@ class MyApp extends StatelessWidget {
         GlobalWidgetsLocalizations.delegate,
         GlobalCupertinoLocalizations.delegate,
       ],
-      // ★2. ここを一時的に変更
-      home: const HomePage(), // 元のコード（コメントアウト）
-      //home: const TestIconPage(), // テスト画面を表示
+      builder: (context, child) {
+        if (!kIsMaintenanceMode) {
+          return child ?? const SizedBox.shrink();
+        }
+        return const MaintenanceOverlayScreen();
+      },
+      home: const HomePage(),
     );
   }
 }
