@@ -65,7 +65,7 @@ class _HomePageState extends State<HomePage> {
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(
-        title: const Text('発注・返却管理'),
+        title: const Text('eagle BASE'),
         centerTitle: true,
       ),
       body: _isLoading
@@ -167,7 +167,7 @@ class _HomePageState extends State<HomePage> {
                   // ロゴ画像
                   Image.asset(
                     'assets/logo.jpg',
-                    height: 120,
+                    height: 150,
                     errorBuilder: (context, error, stackTrace) {
                       return const Icon(Icons.image_not_supported, size: 80, color: Colors.grey);
                     },
