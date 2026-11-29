@@ -54,21 +54,21 @@ class _AdminTopPageState extends State<AdminTopPage> {
       final orderRes = await _supabase
           .from('orders')
           .select()
-          .neq('operation_type', 'DELETE')
+          //.neq('operation_type', 'DELETE')
           .order('created_at', ascending: false)
           .limit(50);
 
       final returnRes = await _supabase
           .from('returns')
           .select()
-          .neq('operation_type', 'DELETE')
+          //.neq('operation_type', 'DELETE')
           .order('created_at', ascending: false)
           .limit(50);
 
       final repairRes = await _supabase
           .from('repairs')
           .select()
-          .neq('operation_type', 'DELETE')
+          //.neq('operation_type', 'DELETE')
           .order('created_at', ascending: false)
           .limit(50);
 
@@ -84,17 +84,20 @@ class _AdminTopPageState extends State<AdminTopPage> {
 
           _orders = (orderRes as List).where((item) {
             final siteName = item['site']?.toString();
-            return siteName == null || !_deletedSiteNames.contains(siteName);
+            final isSiteValid = siteName == null || !_deletedSiteNames.contains(siteName);
+            return isSiteValid && item['operation_type'] != 'DELETE';
           }).toList();
 
           _returns = (returnRes as List).where((item) {
             final siteName = item['site']?.toString();
-            return siteName == null || !_deletedSiteNames.contains(siteName);
+            final isSiteValid = siteName == null || !_deletedSiteNames.contains(siteName);
+            return isSiteValid && item['operation_type'] != 'DELETE';
           }).toList();
 
           _repairs = (repairRes as List).where((item) {
             final siteName = item['site']?.toString();
-            return siteName == null || !_deletedSiteNames.contains(siteName);
+            final isSiteValid = siteName == null || !_deletedSiteNames.contains(siteName);
+            return isSiteValid && item['operation_type'] != 'DELETE';
           }).toList();
 
           _isLoading = false;

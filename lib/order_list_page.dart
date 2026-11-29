@@ -37,12 +37,15 @@ class _OrderListPageState extends State<OrderListPage> {
     final data = await supabase
         .from('orders')
         .select()
-        .neq('operation_type', 'DELETE')
+        //.neq('operation_type', 'DELETE')
         .order('created_at', ascending: false);
 
     final dataList = data as List<dynamic>;
     final filtered = dataList.where((o) {
       final mapO = o as Map<String, dynamic>;
+      if (mapO['operation_type'] == 'DELETE') {
+        return false;
+      }
       final siteName = mapO['site']?.toString();
       if (siteName != null && deletedSiteNames.contains(siteName)) {
         return false;

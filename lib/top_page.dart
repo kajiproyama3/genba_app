@@ -46,7 +46,7 @@ class _TopPageState extends State<TopPage> {
           .from('orders')
           .select()
           .eq('site', widget.siteName)
-          .neq('operation_type', 'DELETE')
+          // .neq('operation_type', 'DELETE')
           .order('created_at', ascending: false)
           .limit(50);
 
@@ -54,7 +54,7 @@ class _TopPageState extends State<TopPage> {
           .from('returns')
           .select()
           .eq('site', widget.siteName)
-          .neq('operation_type', 'DELETE')
+          // .neq('operation_type', 'DELETE')
           .order('created_at', ascending: false)
           .limit(50);
 
@@ -62,16 +62,22 @@ class _TopPageState extends State<TopPage> {
           .from('repairs')
           .select()
           .eq('site', widget.siteName)
-          .neq('operation_type', 'DELETE')
+          // .neq('operation_type', 'DELETE')
           .order('created_at', ascending: false)
           .limit(50);
 
       if (mounted) {
         setState(() {
           _messages = msgRes as List;
-          _orders = orderRes as List;
-          _returns = returnRes as List;
-          _repairs = repairRes as List;
+          _orders = (orderRes as List)
+              .where((item) => item['operation_type'] != 'DELETE')
+              .toList();
+          _returns = (returnRes as List)
+              .where((item) => item['operation_type'] != 'DELETE')
+              .toList();
+          _repairs = (repairRes as List)
+              .where((item) => item['operation_type'] != 'DELETE')
+              .toList();
           _isLoading = false;
         });
       }

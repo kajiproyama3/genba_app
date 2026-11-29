@@ -35,10 +35,13 @@ class _RepairListPageState extends State<RepairListPage> {
     final data = await supabase
         .from('repairs')
         .select()
-        .neq('operation_type', 'DELETE')
+        //.neq('operation_type', 'DELETE')
         .order('created_at', ascending: false);
 
     final filtered = (data as List).map((e) => Map<String, dynamic>.from(e)).where((r) {
+      if (r['operation_type'] == 'DELETE') {
+        return false;
+      }
       final siteName = r['site']?.toString();
       if (siteName != null && deletedSiteNames.contains(siteName)) {
         return false;

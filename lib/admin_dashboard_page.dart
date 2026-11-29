@@ -76,7 +76,7 @@ class _AdminDashboardPageState extends State<AdminDashboardPage> {
           .from('orders')
           .select()
           .eq('site', siteName)
-          .neq('operation_type', 'DELETE')
+          //.neq('operation_type', 'DELETE')
           .order('created_at', ascending: false)
           .limit(50);
 
@@ -86,15 +86,19 @@ class _AdminDashboardPageState extends State<AdminDashboardPage> {
           .from('returns')
           .select()
           .eq('site', siteName)
-          .neq('operation_type', 'DELETE')
+          //.neq('operation_type', 'DELETE')
           .order('created_at', ascending: false)
           .limit(50);
 
       if (!mounted) return;
 
       setState(() {
-        _orders = orderRes as List;
-        _returns = returnRes as List;
+        _orders = (orderRes as List)
+            .where((item) => item['operation_type'] != 'DELETE')
+            .toList();
+        _returns = (returnRes as List)
+            .where((item) => item['operation_type'] != 'DELETE')
+            .toList();
         _isLoading = false;
       });
     } catch (e) {
