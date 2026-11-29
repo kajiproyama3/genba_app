@@ -298,10 +298,6 @@ class _MessageInputPageState extends State<MessageInputPage> {
 
       // Chatwork通知用メッセージ組み立て
       final String chatMessage =
-         //"[To:2289058]メッセージ発信（林田功）\n"
-         //"[To:8228213]メッセージ発信 (宗隆行）\n"
-         //"[To:11389944]メッセージ発信（梶谷エミ）\n"
-          "[To:11546460]メッセージ発信（山本治）\n"
           "[info][title]メッセージ通知（管理者入力）[/title]"
           "送信者：${adminName ?? '管理者'}\n"
           "対象現場：$siteName\n"
@@ -312,8 +308,8 @@ class _MessageInputPageState extends State<MessageInputPage> {
       await _supabase.functions.invoke(
         'send-chatwork',
         body: {
-           //'roomId': '443889728',
-          'roomId': '443486810',
+          'roomId': '443889728',
+          //'roomId': '443486810',
           'apiToken': 'c0138617300d4b0765177d802d7fdc1b',
           'message': chatMessage,
         },

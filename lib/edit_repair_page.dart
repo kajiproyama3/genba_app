@@ -781,6 +781,46 @@ class _EditRepairPageState extends State<EditRepairPage> {
     );
   }
 
+  // 対象現場に紐づく担当者（manager_target_sites / messaging_managers）から動的にメンションを組み立て
+  Future<String> _buildDynamicChatworkMentions() async {
+    final targetSitesQuery = await _supabase
+        .from('manager_target_sites')
+        .select('manager_id, site_name')
+        .or('site_name.eq.$_siteName,site_name.eq.全現場');
+
+    List matchedManagers = [];
+    if (targetSitesQuery.isNotEmpty) {
+      final List<int> managerIds = targetSitesQuery
+          .map((row) => row['manager_id'] as int)
+          .toSet()
+          .toList();
+
+      if (managerIds.isNotEmpty) {
+        final managersRes = await _supabase
+            .from('messaging_managers')
+            .select()
+            .inFilter('id', managerIds);
+        matchedManagers = List.from(managersRes);
+      }
+    }
+
+    String chatworkMentions = "";
+    for (var mgr in matchedManagers) {
+      final cwId = mgr['chatwork_id'];
+      final mgrName = mgr['manager_name'];
+      if (cwId != null && cwId.toString().trim().isNotEmpty) {
+        chatworkMentions += "[To:$cwId]担当者（${mgrName ?? ''}）\n";
+      }
+    }
+
+    // 該当者がいなかった場合のフォールバック
+    if (chatworkMentions.isEmpty) {
+      chatworkMentions = "[To:11546460]担当者（山本治）\n";
+    }
+
+    return chatworkMentions;
+  }
+
   Future<void> _saveChanges() async {
     final id = widget.repairData['id'];
 
@@ -893,8 +933,10 @@ class _EditRepairPageState extends State<EditRepairPage> {
                 ? '添付あり: ${finalNames.first}\n'
                 : '添付あり（${finalNames.length}件）:\n${finalNames.join('\n')}\n');
 
+        final String chatworkMentions = await _buildDynamicChatworkMentions();
+
         final String chatMessage =
-            "[To:11546460]担当者（山本治）\n"
+            "$chatworkMentions"
             "[info][title]故障／交換依頼編集通知[/title]"
             "現場：$_siteName\n"
             "連番：${_siteSeq ?? ''} （編集）\n"
@@ -908,7 +950,7 @@ class _EditRepairPageState extends State<EditRepairPage> {
         await _supabase.functions.invoke(
           'send-chatwork',
           body: {
-            'roomId': '443486810',
+            'roomId': '443889728',
             'apiToken': 'c0138617300d4b0765177d802d7fdc1b',
             'message': chatMessage,
           },
@@ -981,8 +1023,10 @@ class _EditRepairPageState extends State<EditRepairPage> {
         if (_isReturn) types.add('返却');
         final String typeText = types.isNotEmpty ? types.join(', ') : '未指定';
 
+        final String chatworkMentions = await _buildDynamicChatworkMentions();
+
         final String chatMessage =
-            "[To:11546460]担当者（山本治）\n"
+            "$chatworkMentions"
             "[info][title]故障／交換依頼キャンセル通知[/title]"
             "現場：$_siteName\n"
             "連番：${_siteSeq ?? ''} （キャンセル）\n"
@@ -993,7 +1037,7 @@ class _EditRepairPageState extends State<EditRepairPage> {
         await _supabase.functions.invoke(
           'send-chatwork',
           body: {
-            'roomId': '443486810',
+            'roomId': '443889728',
             'apiToken': 'c0138617300d4b0765177d802d7fdc1b',
             'message': chatMessage,
           },

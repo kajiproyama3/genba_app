@@ -25,7 +25,7 @@ class _MessageEditPageState extends State<MessageEditPage> {
   void initState() {
     super.initState();
     _contentController = TextEditingController(text: widget.messageData['content'] ?? '');
-    
+
     final dateStr = widget.messageData['date']?.toString();
     _selectedDate = dateStr != null ? DateTime.tryParse(dateStr) ?? DateTime.now() : DateTime.now();
 
@@ -59,6 +59,50 @@ class _MessageEditPageState extends State<MessageEditPage> {
     }
   }
 
+  // 対象現場に紐づく担当者（manager_target_sites / messaging_managers）から動的にメンションを組み立て
+  Future<String> _buildDynamicChatworkMentions(String targetSite, String roleLabel) async {
+    final targetSitesQuery = targetSite == '全現場'
+        ? await _supabase
+            .from('manager_target_sites')
+            .select('manager_id, site_name')
+        : await _supabase
+            .from('manager_target_sites')
+            .select('manager_id, site_name')
+            .or('site_name.eq.$targetSite,site_name.eq.全現場');
+
+    List matchedManagers = [];
+    if (targetSitesQuery.isNotEmpty) {
+      final List<int> managerIds = targetSitesQuery
+          .map((row) => row['manager_id'] as int)
+          .toSet()
+          .toList();
+
+      if (managerIds.isNotEmpty) {
+        final managersRes = await _supabase
+            .from('messaging_managers')
+            .select()
+            .inFilter('id', managerIds);
+        matchedManagers = List.from(managersRes);
+      }
+    }
+
+    String chatworkMentions = "";
+    for (var mgr in matchedManagers) {
+      final cwId = mgr['chatwork_id'];
+      final mgrName = mgr['manager_name'];
+      if (cwId != null && cwId.toString().trim().isNotEmpty) {
+        chatworkMentions += "[To:$cwId]$roleLabel（${mgrName ?? ''}）\n";
+      }
+    }
+
+    // 該当者がいなかった場合のフォールバック
+    if (chatworkMentions.isEmpty) {
+      chatworkMentions = "[To:11546460]$roleLabel（山本治）\n";
+    }
+
+    return chatworkMentions;
+  }
+
   // 削除処理（DB削除 & Chatwork通知）
   Future<void> _deleteMessage() async {
     final bool? confirm = await showDialog<bool>(
@@ -89,12 +133,11 @@ class _MessageEditPageState extends State<MessageEditPage> {
       final id = widget.messageData['id'];
       await _supabase.from('messages').delete().eq('id', id);
 
+      final chatworkMentions = await _buildDynamicChatworkMentions(targetSite, 'メッセージ発信');
+
       // Chatwork通知用メッセージ組み立て
       final String chatMessage =
-         //"[To:2289058]メッセージ発信（林田功）\n"
-         //"[To:8228213]メッセージ発信 (宗隆行）\n"
-         //"[To:11389944]メッセージ発信（梶谷エミ）\n"
-          "[To:11546460]メッセージ発信（山本治）\n"
+          "$chatworkMentions"
           "[info][title]メッセージ削除通知[/title]"
           "削除実行者：${adminName ?? '管理者'}\n"
           "対象現場：$targetSite\n"
@@ -105,8 +148,7 @@ class _MessageEditPageState extends State<MessageEditPage> {
       await _supabase.functions.invoke(
         'send-chatwork',
         body: {
-           //'roomId': '443889728',
-          'roomId': '443486810',
+          'roomId': '443889728',
           'apiToken': 'c0138617300d4b0765177d802d7fdc1b',
           'message': chatMessage,
         },
@@ -152,12 +194,11 @@ class _MessageEditPageState extends State<MessageEditPage> {
         'admin_name': adminName,
       }).eq('id', id);
 
+      final chatworkMentions = await _buildDynamicChatworkMentions(targetSite, 'メッセージ発信');
+
       // Chatwork通知用メッセージ組み立て
       final String chatMessage =
-         //"[To:2289058]メッセージ発信（林田功）\n"
-         //"[To:8228213]メッセージ発信 (宗隆行）\n"
-         //"[To:11389944]メッセージ発信（梶谷エミ）\n"
-          "[To:11546460]メッセージ発信（山本治）\n"
+          "$chatworkMentions"
           "[info][title]メッセージ編集通知[/title]"
           "編集者：${adminName ?? '管理者'}\n"
           "対象現場：$targetSite\n"
@@ -168,8 +209,7 @@ class _MessageEditPageState extends State<MessageEditPage> {
       await _supabase.functions.invoke(
         'send-chatwork',
         body: {
-           //'roomId': '443889728',
-          'roomId': '443486810',
+          'roomId': '443889728',
           'apiToken': 'c0138617300d4b0765177d802d7fdc1b',
           'message': chatMessage,
         },
