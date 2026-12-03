@@ -32,7 +32,6 @@ class _MessageEditPageState extends State<MessageEditPage> {
     _siteName = widget.messageData['site_name']?.toString() ?? '';
     _inputSite = widget.messageData['input_site']?.toString() ?? '';
 
-    // input_site に入力があるかどうか判定
     _isInputSiteMode = _inputSite.isNotEmpty;
     _isAllSites = (_siteName == '全現場');
   }
@@ -43,7 +42,6 @@ class _MessageEditPageState extends State<MessageEditPage> {
     super.dispose();
   }
 
-  // 日付選択カレンダー
   Future<void> _selectDate(BuildContext context) async {
     final DateTime? picked = await showDatePicker(
       context: context,
@@ -59,7 +57,47 @@ class _MessageEditPageState extends State<MessageEditPage> {
     }
   }
 
-  // 対象現場に紐づく担当者（manager_target_sites / messaging_managers）から動的にメンションを組み立て
+  String _normalizeSiteName(String raw) {
+    return raw
+        .replaceAll(RegExp(r'[\r\n]+'), ' ')
+        .replaceAll('\u3000', ' ')
+        .replaceAll(RegExp(r'\s+'), ' ')
+        .trim();
+  }
+
+  Future<String?> _resolveChatworkRoomId(String targetSite) async {
+    final siteData = await _supabase
+        .from('sites')
+        .select('name, chatwork_room_id, is_deleted')
+        .eq('name', targetSite)
+        .maybeSingle();
+
+    if (siteData != null) {
+      final rawRoomId = siteData['chatwork_room_id']?.toString().trim();
+      if (rawRoomId != null && rawRoomId.isNotEmpty) {
+        return rawRoomId;
+      }
+    }
+
+    final normalizedTarget = _normalizeSiteName(targetSite);
+    final allSites = await _supabase
+        .from('sites')
+        .select('name, chatwork_room_id, is_deleted')
+        .eq('is_deleted', false);
+    for (final row in allSites) {
+      final rowName = _normalizeSiteName(row['name']?.toString() ?? '');
+      if (rowName == normalizedTarget) {
+        final rawRoomId = row['chatwork_room_id']?.toString().trim();
+        if (rawRoomId != null && rawRoomId.isNotEmpty) {
+          return rawRoomId;
+        }
+        break;
+      }
+    }
+
+    return null;
+  }
+
   Future<String> _buildDynamicChatworkMentions(String targetSite, String roleLabel) async {
     final targetSitesQuery = targetSite == '全現場'
         ? await _supabase
@@ -70,40 +108,89 @@ class _MessageEditPageState extends State<MessageEditPage> {
             .select('manager_id, site_name')
             .or('site_name.eq.$targetSite,site_name.eq.全現場');
 
-    List matchedManagers = [];
-    if (targetSitesQuery.isNotEmpty) {
-      final List<int> managerIds = targetSitesQuery
-          .map((row) => row['manager_id'] as int)
-          .toSet()
-          .toList();
-
-      if (managerIds.isNotEmpty) {
-        final managersRes = await _supabase
-            .from('messaging_managers')
-            .select()
-            .inFilter('id', managerIds);
-        matchedManagers = List.from(managersRes);
+    final normalizedTargetSite = _normalizeSiteName(targetSite);
+    final Set<int> matchedManagerIds = {};
+    for (final row in targetSitesQuery) {
+      final rawTargetSite = row['site_name']?.toString() ?? '';
+      final normalizedTargetSiteRow = _normalizeSiteName(rawTargetSite);
+      if (targetSite == '全現場' ||
+          normalizedTargetSiteRow == '全現場' ||
+          normalizedTargetSiteRow == normalizedTargetSite) {
+        final mgrId = row['manager_id'];
+        if (mgrId is int) {
+          matchedManagerIds.add(mgrId);
+        } else if (mgrId != null) {
+          final parsed = int.tryParse(mgrId.toString());
+          if (parsed != null) matchedManagerIds.add(parsed);
+        }
       }
     }
 
-    String chatworkMentions = "";
-    for (var mgr in matchedManagers) {
-      final cwId = mgr['chatwork_id'];
-      final mgrName = mgr['manager_name'];
-      if (cwId != null && cwId.toString().trim().isNotEmpty) {
-        chatworkMentions += "[To:$cwId]$roleLabel（${mgrName ?? ''}）\n";
+    List<Map<String, dynamic>> matchedManagers = [];
+    if (matchedManagerIds.isNotEmpty) {
+      final managersRes = await _supabase
+          .from('messaging_managers')
+          .select()
+          .inFilter('id', matchedManagerIds.toList());
+      matchedManagers = List<Map<String, dynamic>>.from(managersRes);
+    }
+
+    final StringBuffer mentionsBuffer = StringBuffer();
+    final Set<String> addedChatworkIds = {};
+    for (final mgr in matchedManagers) {
+      final cwId = mgr['chatwork_id']?.toString().trim() ?? '';
+      final mgrName = mgr['manager_name']?.toString().trim() ?? '';
+      if (cwId.isNotEmpty && !addedChatworkIds.contains(cwId)) {
+        addedChatworkIds.add(cwId);
+        mentionsBuffer.writeln('[To:$cwId]$roleLabel（$mgrName）');
       }
     }
 
-    // 該当者がいなかった場合のフォールバック
-    if (chatworkMentions.isEmpty) {
-      chatworkMentions = "[To:11546460]$roleLabel（山本治）\n";
-    }
-
-    return chatworkMentions;
+    return mentionsBuffer.toString();
   }
 
-  // 削除処理（DB削除 & Chatwork通知）
+  Future<void> _sendMessageChatworkNotification({
+    required String targetSite,
+    required String chatMessage,
+  }) async {
+    if (targetSite == '全現場') {
+      final allSites = await _supabase
+          .from('sites')
+          .select('name, chatwork_room_id, is_deleted')
+          .eq('is_deleted', false);
+
+      final Set<String> sentRoomIds = {};
+      for (final row in allSites) {
+        final roomId = row['chatwork_room_id']?.toString().trim() ?? '';
+        if (roomId.isNotEmpty && !sentRoomIds.contains(roomId)) {
+          sentRoomIds.add(roomId);
+          await _supabase.functions.invoke(
+            'send-chatwork',
+            body: {
+              'roomId': roomId,
+              'apiToken': 'c0138617300d4b0765177d802d7fdc1b',
+              'message': chatMessage,
+            },
+          );
+        }
+      }
+    } else {
+      final String? chatworkRoomId = await _resolveChatworkRoomId(targetSite);
+      if (chatworkRoomId != null && chatworkRoomId.isNotEmpty) {
+        await _supabase.functions.invoke(
+          'send-chatwork',
+          body: {
+            'roomId': chatworkRoomId,
+            'apiToken': 'c0138617300d4b0765177d802d7fdc1b',
+            'message': chatMessage,
+          },
+        );
+      } else {
+        debugPrint('Chatwork roomID未設定のため送信をスキップしました（現場: $targetSite）');
+      }
+    }
+  }
+
   Future<void> _deleteMessage() async {
     final bool? confirm = await showDialog<bool>(
       context: context,
@@ -135,7 +222,6 @@ class _MessageEditPageState extends State<MessageEditPage> {
 
       final chatworkMentions = await _buildDynamicChatworkMentions(targetSite, 'メッセージ発信');
 
-      // Chatwork通知用メッセージ組み立て
       final String chatMessage =
           "$chatworkMentions"
           "[info][title]メッセージ削除通知[/title]"
@@ -144,14 +230,9 @@ class _MessageEditPageState extends State<MessageEditPage> {
           "削除されたメッセージ：$oldContent\n"
           "[/info]";
 
-      // Chatwork送信処理呼び出し
-      await _supabase.functions.invoke(
-        'send-chatwork',
-        body: {
-          'roomId': '443889728',
-          'apiToken': 'c0138617300d4b0765177d802d7fdc1b',
-          'message': chatMessage,
-        },
+      await _sendMessageChatworkNotification(
+        targetSite: targetSite,
+        chatMessage: chatMessage,
       );
 
       if (mounted) {
@@ -170,7 +251,6 @@ class _MessageEditPageState extends State<MessageEditPage> {
     }
   }
 
-  // 上書き保存処理（DB更新 & Chatwork通知）
   Future<void> _saveMessage() async {
     final content = _contentController.text.trim();
     if (content.isEmpty) {
@@ -190,13 +270,11 @@ class _MessageEditPageState extends State<MessageEditPage> {
       await _supabase.from('messages').update({
         'date': dateStr,
         'content': content,
-        // ★ 管理者名を記録
         'admin_name': adminName,
       }).eq('id', id);
 
       final chatworkMentions = await _buildDynamicChatworkMentions(targetSite, 'メッセージ発信');
 
-      // Chatwork通知用メッセージ組み立て
       final String chatMessage =
           "$chatworkMentions"
           "[info][title]メッセージ編集通知[/title]"
@@ -205,14 +283,9 @@ class _MessageEditPageState extends State<MessageEditPage> {
           "更新後メッセージ：$content\n"
           "[/info]";
 
-      // Chatwork送信処理呼び出し
-      await _supabase.functions.invoke(
-        'send-chatwork',
-        body: {
-          'roomId': '443889728',
-          'apiToken': 'c0138617300d4b0765177d802d7fdc1b',
-          'message': chatMessage,
-        },
+      await _sendMessageChatworkNotification(
+        targetSite: targetSite,
+        chatMessage: chatMessage,
       );
 
       if (mounted) {
@@ -231,7 +304,6 @@ class _MessageEditPageState extends State<MessageEditPage> {
     }
   }
 
-  // 管理者TOP画面（AdminTopPage）への遷移
   void _navigateToAdminTop() {
     Navigator.pushAndRemoveUntil(
       context,
@@ -257,7 +329,6 @@ class _MessageEditPageState extends State<MessageEditPage> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            // 登録日
             const Text('登録日', style: TextStyle(fontSize: 16)),
             const SizedBox(height: 6),
             InkWell(
@@ -278,11 +349,9 @@ class _MessageEditPageState extends State<MessageEditPage> {
             ),
             const SizedBox(height: 16),
 
-            // 現場名 / 入力現場（変更不可）
             Text(_isInputSiteMode ? '入力現場' : '現場名', style: const TextStyle(fontSize: 16)),
             const SizedBox(height: 6),
             if (_isInputSiteMode)
-              // 入力現場モードの場合：枠囲み＆薄黄色背景
               Container(
                 width: double.infinity,
                 height: 48,
@@ -298,7 +367,6 @@ class _MessageEditPageState extends State<MessageEditPage> {
                 ),
               )
             else
-              // 従来通りの現場名表示
               Row(
                 children: [
                   Expanded(
@@ -331,7 +399,6 @@ class _MessageEditPageState extends State<MessageEditPage> {
               ),
             const SizedBox(height: 16),
 
-            // メッセージ入力
             const Text('メッセージ', style: TextStyle(fontSize: 16)),
             const SizedBox(height: 6),
             Container(
@@ -351,7 +418,6 @@ class _MessageEditPageState extends State<MessageEditPage> {
             ),
             const SizedBox(height: 40),
 
-            // 削除ボタン
             Center(
               child: SizedBox(
                 width: 160,
@@ -372,7 +438,6 @@ class _MessageEditPageState extends State<MessageEditPage> {
             ),
             const SizedBox(height: 30),
 
-            // 保存するボタン
             SizedBox(
               width: double.infinity,
               height: 48,

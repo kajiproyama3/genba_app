@@ -461,7 +461,13 @@ class _SearchPageState extends State<SearchPage> {
       body: _isLoadingSites
           ? const Center(child: CircularProgressIndicator())
           : SingleChildScrollView(
-              padding: const EdgeInsets.all(16.0),
+              // PC版スクロールバー操作用に右側のみ余白を確保
+              padding: const EdgeInsets.only(
+                left: 16.0,
+                top: 16.0,
+                right: 48.0,
+                bottom: 16.0,
+              ),
               child: Column(
                 children: [
                   // --- 受注データ セクション ---

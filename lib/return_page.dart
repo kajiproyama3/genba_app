@@ -16,8 +16,13 @@ import 'admin_session.dart';
 
 class ReturnPage extends StatefulWidget {
   final String siteName;
+  final String? inputUserName;
 
-  const ReturnPage({super.key, required this.siteName});
+  const ReturnPage({
+    super.key,
+    required this.siteName,
+    this.inputUserName,
+  });
 
   @override
   State<ReturnPage> createState() => _ReturnPageState();
@@ -70,6 +75,15 @@ class _ReturnPageState extends State<ReturnPage> {
     }
 
     _fetchCurrentSeq();
+  }
+
+  /// Chatworkメンション対象可否判定
+  /// 空文字・未登録、または末尾が '999' の場合はメンション対象外
+  bool _shouldMentionChatworkId(String cwId) {
+    final trimmed = cwId.trim();
+    if (trimmed.isEmpty) return false;
+    if (trimmed.endsWith('999')) return false;
+    return true;
   }
 
   Future<void> _fetchCurrentSeq() async {
@@ -582,6 +596,123 @@ class _ReturnPageState extends State<ReturnPage> {
     );
   }
 
+  String _normalizeSiteName(String raw) {
+    return raw
+        .replaceAll(RegExp(r'[\r\n]+'), ' ')
+        .replaceAll('\u3000', ' ')
+        .replaceAll(RegExp(r'\s+'), ' ')
+        .trim();
+  }
+
+  Future<void> _sendReturnChatworkNotification({
+    required String title,
+    required String body,
+  }) async {
+    final supabase = Supabase.instance.client;
+    final trimmedSiteName = widget.siteName.trim();
+    if (trimmedSiteName.isEmpty) {
+      debugPrint('現場名が空のため返却Chatwork通知をスキップしました');
+      return;
+    }
+
+    // 1. 現場マスタから chatwork_room_id を取得
+    String? chatworkRoomId;
+    final siteData = await supabase
+        .from('sites')
+        .select('name, chatwork_room_id, is_deleted')
+        .eq('name', trimmedSiteName)
+        .maybeSingle();
+
+    if (siteData != null) {
+      final rawRoomId = siteData['chatwork_room_id']?.toString().trim();
+      if (rawRoomId != null && rawRoomId.isNotEmpty) {
+        chatworkRoomId = rawRoomId;
+      }
+    }
+
+    if (chatworkRoomId == null) {
+      final normalizedTarget = _normalizeSiteName(trimmedSiteName);
+      final allSites = await supabase
+          .from('sites')
+          .select('name, chatwork_room_id, is_deleted')
+          .eq('is_deleted', false);
+      for (final row in allSites) {
+        final rowName = _normalizeSiteName(row['name']?.toString() ?? '');
+        if (rowName == normalizedTarget) {
+          final rawRoomId = row['chatwork_room_id']?.toString().trim();
+          if (rawRoomId != null && rawRoomId.isNotEmpty) {
+            chatworkRoomId = rawRoomId;
+          }
+          break;
+        }
+      }
+    }
+
+    // room_id が未設定・空欄の場合はエラーにせずスキップ
+    if (chatworkRoomId == null || chatworkRoomId.isEmpty) {
+      debugPrint('Chatwork roomID未設定のため返却通知をスキップしました（現場: $trimmedSiteName）');
+      return;
+    }
+
+    // 2. 現場名と現場責任者が合致する担当者を動的取得
+    final targetSitesQuery = await supabase
+        .from('manager_target_sites')
+        .select('manager_id, site_name');
+
+    final normalizedReturnSite = _normalizeSiteName(trimmedSiteName);
+    final Set<int> matchedManagerIds = {};
+    for (final row in targetSitesQuery) {
+      final rawTargetSite = row['site_name']?.toString() ?? '';
+      final normalizedTargetSite = _normalizeSiteName(rawTargetSite);
+      if (normalizedTargetSite == '全現場' || normalizedTargetSite == normalizedReturnSite) {
+        final mgrId = row['manager_id'];
+        if (mgrId is int) {
+          matchedManagerIds.add(mgrId);
+        } else if (mgrId != null) {
+          final parsed = int.tryParse(mgrId.toString());
+          if (parsed != null) matchedManagerIds.add(parsed);
+        }
+      }
+    }
+
+    List<Map<String, dynamic>> matchedManagers = [];
+    if (matchedManagerIds.isNotEmpty) {
+      final managersRes = await supabase
+          .from('messaging_managers')
+          .select()
+          .inFilter('id', matchedManagerIds.toList());
+      matchedManagers = List<Map<String, dynamic>>.from(managersRes);
+    }
+
+    // 合致する担当者かつ有効ID（空・末尾999以外）のみメンション付与
+    final StringBuffer mentionsBuffer = StringBuffer();
+    final Set<String> addedChatworkIds = {};
+    for (final mgr in matchedManagers) {
+      final cwId = mgr['chatwork_id']?.toString().trim() ?? '';
+      final mgrName = mgr['manager_name']?.toString().trim() ?? '';
+      if (_shouldMentionChatworkId(cwId) && !addedChatworkIds.contains(cwId)) {
+        addedChatworkIds.add(cwId);
+        mentionsBuffer.writeln('[To:$cwId]返却担当者（$mgrName）');
+      }
+    }
+
+    final String chatworkMentions = mentionsBuffer.toString();
+    final String chatMessage =
+        "$chatworkMentions"
+        "[info][title]$title[/title]"
+        "$body"
+        "[/info]";
+
+    await supabase.functions.invoke(
+      'send-chatwork',
+      body: {
+        'roomId': chatworkRoomId,
+        'apiToken': 'c0138617300d4b0765177d802d7fdc1b',
+        'message': chatMessage,
+      },
+    );
+  }
+
   Future<void> saveReturn() async {
     String formattedSpecifiedTime = '';
 
@@ -693,6 +824,18 @@ class _ReturnPageState extends State<ReturnPage> {
       final String userAgent = _getUserAgent();
       final String nowUtcIso = DateTime.now().toUtc().toIso8601String();
 
+      final String? passedInputUser =
+          (widget.inputUserName != null && widget.inputUserName!.trim().isNotEmpty)
+              ? widget.inputUserName!.trim()
+              : null;
+      final String? sessionAdminName =
+          (AdminSession().currentAdminName != null &&
+                  AdminSession().currentAdminName!.trim().isNotEmpty)
+              ? AdminSession().currentAdminName!.trim()
+              : null;
+      final String? resolvedAdminName = passedInputUser ?? sessionAdminName;
+      final String displayInputUser = resolvedAdminName ?? '未設定';
+
       // 複数ファイルを順番にアップロードし、改行区切りでURLとファイル名を保持
       final List<String> uploadedUrls = [];
       final List<String> uploadedNames = [];
@@ -749,7 +892,6 @@ class _ReturnPageState extends State<ReturnPage> {
       final dateFormat = DateFormat('yyyy-MM-dd');
       final formattedEndDate = endDate != null ? dateFormat.format(endDate!) : '未指定';
       final dueTimeType = _getTimeOptionText();
-      final String? adminName = AdminSession().currentAdminName;
 
       await supabase.from('returns').insert({
         'site': widget.siteName,
@@ -767,7 +909,7 @@ class _ReturnPageState extends State<ReturnPage> {
         'taisho': isTaisho,
         'attachment_url': attachmentUrl,
         'attachment_name': attachmentName,
-        'admin_name': adminName,
+        'admin_name': resolvedAdminName,
         'client_id': clientId,
         'ip_address': ipAddress,
         'user_agent': userAgent,
@@ -777,40 +919,6 @@ class _ReturnPageState extends State<ReturnPage> {
         'created_at': nowUtcIso,
       });
 
-      final targetSitesQuery = await supabase
-          .from('manager_target_sites')
-          .select('manager_id, site_name')
-          .or('site_name.eq.${widget.siteName},site_name.eq.全現場');
-
-      List matchedManagers = [];
-      if (targetSitesQuery.isNotEmpty) {
-        final List<int> managerIds = targetSitesQuery
-            .map((row) => row['manager_id'] as int)
-            .toSet()
-            .toList();
-
-        if (managerIds.isNotEmpty) {
-          final managersRes = await supabase
-              .from('messaging_managers')
-              .select()
-              .inFilter('id', managerIds);
-          matchedManagers = List.from(managersRes);
-        }
-      }
-
-      String chatworkMentions = "";
-      for (var mgr in matchedManagers) {
-        final cwId = mgr['chatwork_id'];
-        final mgrName = mgr['manager_name'];
-        if (cwId != null && cwId.toString().trim().isNotEmpty) {
-          chatworkMentions += "[To:$cwId]返却担当者（$mgrName）\n";
-        }
-      }
-
-      if (chatworkMentions.isEmpty) {
-        chatworkMentions = "[To:11546460]返却担当者（山本治）\n";
-      }
-
       final String timeDisplay = [dueTimeType, formattedSpecifiedTime]
           .where((s) => s.trim().isNotEmpty)
           .join(' ');
@@ -818,30 +926,21 @@ class _ReturnPageState extends State<ReturnPage> {
       final String attachmentNotice = uploadedNames.isEmpty
           ? ''
           : (uploadedNames.length == 1
-              ? '添付あり: ${uploadedNames.first}'
-              : '添付あり（${uploadedNames.length}件）:\n${uploadedNames.join('\n')}');
+              ? '\n添付あり: ${uploadedNames.first}'
+              : '\n添付あり（${uploadedNames.length}件）:\n${uploadedNames.join('\n')}');
 
       final String notificationBody =
           "現場：${widget.siteName}\n"
+          "入力者：$displayInputUser\n"
           "連番：$newSeq\n"
           "品名：${itemController.text.trim()}\n"
           "返却希望日：$formattedEndDate${timeDisplay.isNotEmpty ? ' $timeDisplay' : ''}\n"
-          "最短希望：${isFast ? 'あり' : 'なし'}\n"
-          "$attachmentNotice";
+          "最短希望：${isFast ? 'あり' : 'なし'}"
+          "$attachmentNotice\n";
 
-      final String chatMessage =
-          "$chatworkMentions"
-          "[info][title]新規返却通知[/title]"
-          "$notificationBody"
-          "[/info]";
-
-      await supabase.functions.invoke(
-        'send-chatwork',
-        body: {
-          'roomId': '443889728',
-          'apiToken': 'c0138617300d4b0765177d802d7fdc1b',
-          'message': chatMessage,
-        },
+      await _sendReturnChatworkNotification(
+        title: '新規返却通知',
+        body: notificationBody,
       );
 
       if (mounted) {

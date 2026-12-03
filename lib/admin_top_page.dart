@@ -172,6 +172,16 @@ class _AdminTopPageState extends State<AdminTopPage> {
     return str;
   }
 
+  String _extractShippingField(Map item, List<String> keys) {
+    for (final key in keys) {
+      final val = item[key];
+      if (val != null && val.toString().trim().isNotEmpty) {
+        return val.toString().trim();
+      }
+    }
+    return '';
+  }
+
   Widget _buildColoredCheckBox(bool isChecked) {
     return Container(
       width: 18,
@@ -265,7 +275,13 @@ class _AdminTopPageState extends State<AdminTopPage> {
       body: _isLoading
           ? const Center(child: CircularProgressIndicator())
           : SingleChildScrollView(
-              padding: const EdgeInsets.all(16.0),
+              // PC版スクロールバー操作用に右側のみ余白を確保
+              padding: const EdgeInsets.only(
+                left: 16.0,
+                top: 16.0,
+                right: 48.0,
+                bottom: 16.0,
+              ),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
@@ -395,7 +411,7 @@ class _AdminTopPageState extends State<AdminTopPage> {
                         ? const Center(child: Text('メッセージはありません'))
                         : ListView.separated(
                             itemCount: _messages.length,
-                            separatorBuilder: (context, index) => const Divider(color: Colors.black26),
+                            separatorBuilder: (context, index) => const Divider(color: Colors.black),
                             itemBuilder: (context, index) {
                               final item = _messages[index];
                               final dateStr = item['date']?.toString() ?? '';
@@ -461,15 +477,31 @@ class _AdminTopPageState extends State<AdminTopPage> {
                         ? const Center(child: Text('受注履歴はありません'))
                         : ListView.separated(
                             itemCount: _orders.length,
-                            separatorBuilder: (context, index) => const Divider(color: Colors.grey),
+                            separatorBuilder: (context, index) => const Divider(color: Colors.black),
                             itemBuilder: (context, index) {
-                              final item = _orders[index];
+                              final item = _orders[index] as Map;
                               final timeTypeStr = item['due_time_type'];
                               final siteName = item['site'] ?? '未設定';
                               final seq = item['site_seq'];
                               final siteDisplay = (seq != null) ? '$siteName -$seq' : siteName;
                               final attachmentName = item['attachment_name']?.toString();
                               final hasAttachment = attachmentName != null && attachmentName.trim().isNotEmpty;
+                              final int statusVal = item['status'] is int ? item['status'] : 1;
+                              final bool isShipped = statusVal == 5;
+
+                              final carrier = _extractShippingField(item, [
+                                'carrier',
+                                'shipping_carrier',
+                                'shipping_company',
+                                'transport_company',
+                                'delivery_company',
+                              ]);
+                              final trackingNumber = _extractShippingField(item, [
+                                'tracking_number',
+                                'tracking_no',
+                                'slip_number',
+                                'invoice_number',
+                              ]);
 
                               return InkWell(
                                 onTap: () => _checkAndNavigate(
@@ -550,6 +582,28 @@ class _AdminTopPageState extends State<AdminTopPage> {
                                     ),
                                     const SizedBox(height: 4),
                                     Text('場所：${item['place'] ?? ''}', style: const TextStyle(fontSize: 13), maxLines: 2, overflow: TextOverflow.ellipsis),
+                                    if (isShipped) ...[
+                                      const SizedBox(height: 4),
+                                      Row(
+                                        children: [
+                                          Expanded(
+                                            child: Text(
+                                              '運送会社：${carrier.isNotEmpty ? carrier : '未設定'}',
+                                              style: const TextStyle(fontSize: 13),
+                                              overflow: TextOverflow.ellipsis,
+                                            ),
+                                          ),
+                                          const SizedBox(width: 12),
+                                          Expanded(
+                                            child: Text(
+                                              '追跡番号：${trackingNumber.isNotEmpty ? trackingNumber : '未設定'}',
+                                              style: const TextStyle(fontSize: 13),
+                                              overflow: TextOverflow.ellipsis,
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                    ],
                                     if (hasAttachment) ...[
                                       const SizedBox(height: 4),
                                       Text('添付：$attachmentName', style: const TextStyle(fontSize: 13), overflow: TextOverflow.ellipsis),
@@ -576,7 +630,7 @@ class _AdminTopPageState extends State<AdminTopPage> {
                         ? const Center(child: Text('返却履歴はありません'))
                         : ListView.separated(
                             itemCount: _returns.length,
-                            separatorBuilder: (context, index) => const Divider(color: Colors.grey),
+                            separatorBuilder: (context, index) => const Divider(color: Colors.black),
                             itemBuilder: (context, index) {
                               final item = _returns[index];
                               final siteName = item['site'] ?? '未設定';
@@ -668,7 +722,7 @@ class _AdminTopPageState extends State<AdminTopPage> {
                         ? const Center(child: Text('故障／交換依頼履歴はありません'))
                         : ListView.separated(
                             itemCount: _repairs.length,
-                            separatorBuilder: (context, index) => const Divider(color: Colors.grey),
+                            separatorBuilder: (context, index) => const Divider(color: Colors.black),
                             itemBuilder: (context, index) {
                               final item = _repairs[index];
                               final siteName = item['site'] ?? '未設定';

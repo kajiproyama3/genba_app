@@ -120,6 +120,16 @@ class _OrderListPageState extends State<OrderListPage> {
     return str;
   }
 
+  String _extractShippingField(Map<String, dynamic> item, List<String> keys) {
+    for (final key in keys) {
+      final val = item[key];
+      if (val != null && val.toString().trim().isNotEmpty) {
+        return val.toString().trim();
+      }
+    }
+    return '';
+  }
+
   Widget _buildColoredCheckBox(bool isChecked) {
     return Container(
       width: 18,
@@ -245,7 +255,13 @@ class _OrderListPageState extends State<OrderListPage> {
       body: orders.isEmpty
           ? const Center(child: Text("該当するデータがありません"))
           : ListView.builder(
-              padding: const EdgeInsets.all(12),
+              // PC版スクロールバー操作用に右側のみ余白を確保
+              padding: const EdgeInsets.only(
+                left: 12.0,
+                top: 12.0,
+                right: 48.0,
+                bottom: 12.0,
+              ),
               itemCount: orders.length,
               itemBuilder: (context, index) {
                 final o = orders[index] as Map<String, dynamic>;
@@ -262,6 +278,22 @@ class _OrderListPageState extends State<OrderListPage> {
 
                 final attachmentName = o['attachment_name']?.toString();
                 final hasAttachment = attachmentName != null && attachmentName.trim().isNotEmpty;
+                final int statusVal = o['status'] is int ? o['status'] : 1;
+                final bool isShipped = statusVal == 5;
+
+                final carrier = _extractShippingField(o, [
+                  'carrier',
+                  'shipping_carrier',
+                  'shipping_company',
+                  'transport_company',
+                  'delivery_company',
+                ]);
+                final trackingNumber = _extractShippingField(o, [
+                  'tracking_number',
+                  'tracking_no',
+                  'slip_number',
+                  'invoice_number',
+                ]);
 
                 return Column(
                   children: [
@@ -359,6 +391,28 @@ class _OrderListPageState extends State<OrderListPage> {
                                 const SizedBox(height: 4),
 
                                 Text('場所：${o['place'] ?? ''}', style: const TextStyle(fontSize: 13), maxLines: 2, overflow: TextOverflow.ellipsis),
+                                if (isShipped) ...[
+                                  const SizedBox(height: 4),
+                                  Row(
+                                    children: [
+                                      Expanded(
+                                        child: Text(
+                                          '運送会社：${carrier.isNotEmpty ? carrier : '未設定'}',
+                                          style: const TextStyle(fontSize: 13),
+                                          overflow: TextOverflow.ellipsis,
+                                        ),
+                                      ),
+                                      const SizedBox(width: 12),
+                                      Expanded(
+                                        child: Text(
+                                          '追跡番号：${trackingNumber.isNotEmpty ? trackingNumber : '未設定'}',
+                                          style: const TextStyle(fontSize: 13),
+                                          overflow: TextOverflow.ellipsis,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ],
                                 if (hasAttachment) ...[
                                   const SizedBox(height: 4),
                                   Text('添付：$attachmentName', style: const TextStyle(fontSize: 13), overflow: TextOverflow.ellipsis),

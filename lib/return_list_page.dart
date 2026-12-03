@@ -194,7 +194,13 @@ class _ReturnListPageState extends State<ReturnListPage> {
       body: returns.isEmpty
           ? const Center(child: Text("該当するデータがありません"))
           : ListView.builder(
-              padding: const EdgeInsets.all(12),
+              // PC版スクロールバー操作用に右側のみ余白を確保
+              padding: const EdgeInsets.only(
+                left: 12.0,
+                top: 12.0,
+                right: 48.0,
+                bottom: 12.0,
+              ),
               itemCount: returns.length,
               itemBuilder: (context, index) {
                 final r = returns[index];

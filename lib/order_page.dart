@@ -15,8 +15,13 @@ import 'helper/web_speech_helper.dart';
 
 class OrderPage extends StatefulWidget {
   final String siteName;
+  final String? inputUserName;
 
-  const OrderPage({super.key, required this.siteName});
+  const OrderPage({
+    super.key,
+    required this.siteName,
+    this.inputUserName,
+  });
 
   @override
   State<OrderPage> createState() => _OrderPageState();
@@ -67,6 +72,23 @@ class _OrderPageState extends State<OrderPage> {
     }
 
     _fetchCurrentSeq();
+  }
+
+  String _normalizeSiteName(String raw) {
+    return raw
+        .replaceAll(RegExp(r'[\r\n]+'), ' ')
+        .replaceAll('\u3000', ' ')
+        .replaceAll(RegExp(r'\s+'), ' ')
+        .trim();
+  }
+
+  /// Chatworkメンション対象可否判定
+  /// 空文字・未登録、または末尾が '999' の場合はメンション対象外
+  bool _shouldMentionChatworkId(String cwId) {
+    final trimmed = cwId.trim();
+    if (trimmed.isEmpty) return false;
+    if (trimmed.endsWith('999')) return false;
+    return true;
   }
 
   Future<void> _fetchCurrentSeq() async {
@@ -367,7 +389,6 @@ class _OrderPageState extends State<OrderPage> {
     return selectedTimeOptions.join(', ');
   }
 
-  // ★ 複数ファイル選択処理（Ctrl押下・スマホ複数チェック対応、OOM防止の事前サイズチェック付き）
   Future<void> _pickAttachmentFiles() async {
     if (_selectedFiles.length >= maxAttachmentCount) {
       await showDialog(
@@ -387,7 +408,6 @@ class _OrderPageState extends State<OrderPage> {
     }
 
     try {
-      // ★ スマホ（非Web）では withData: false にしてメモリ上への一括展開（OutOfMemoryError）を防ぐ
       final result = await FilePicker.platform.pickFiles(
         allowMultiple: true,
         withData: kIsWeb,
@@ -410,7 +430,6 @@ class _OrderPageState extends State<OrderPage> {
 
         if (actualSize > maxBytes) {
           oversizedNames.add(file.name);
-          // モバイルのキャッシュに大きな一時ファイルが残っている場合は削除して空き容量を確保
           if (!kIsWeb && file.path != null) {
             try {
               final cachedFile = File(file.path!);
@@ -434,7 +453,6 @@ class _OrderPageState extends State<OrderPage> {
         });
       }
 
-      // 容量超過や個数超過があった場合のみダイアログで案内
       if ((oversizedNames.isNotEmpty || countExceeded) && mounted) {
         final List<String> messages = [];
         if (oversizedNames.isNotEmpty) {
@@ -473,7 +491,6 @@ class _OrderPageState extends State<OrderPage> {
     });
   }
 
-  // ★ 添付UI：初期は1つの「添付」ボタンのみ。1つ以上添付されたら一覧の下に次の「添付」ボタンを表示
   Widget _buildAttachmentSection() {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -653,7 +670,12 @@ class _OrderPageState extends State<OrderPage> {
       final String userAgent = _getUserAgent();
       final String nowUtcIso = DateTime.now().toUtc().toIso8601String();
 
-      // ★ 複数ファイルを順番にアップロードし、改行区切りでURLとファイル名を保持
+      final String? normalizedInputUser =
+          (widget.inputUserName != null && widget.inputUserName!.trim().isNotEmpty)
+              ? widget.inputUserName!.trim()
+              : null;
+      final String displayInputUser = normalizedInputUser ?? '未設定';
+
       final List<String> uploadedUrls = [];
       final List<String> uploadedNames = [];
 
@@ -691,14 +713,40 @@ class _OrderPageState extends State<OrderPage> {
 
       final siteData = await supabase
           .from('sites')
-          .select('site_seq')
+          .select('name, site_seq, chatwork_room_id, is_deleted')
           .eq('name', widget.siteName)
           .maybeSingle();
 
       int currentSeq = 0;
-      if (siteData != null && siteData['site_seq'] != null) {
-        currentSeq = siteData['site_seq'] as int;
+      String? chatworkRoomId;
+      if (siteData != null) {
+        if (siteData['site_seq'] != null) {
+          currentSeq = siteData['site_seq'] as int;
+        }
+        final rawRoomId = siteData['chatwork_room_id']?.toString().trim();
+        if (rawRoomId != null && rawRoomId.isNotEmpty) {
+          chatworkRoomId = rawRoomId;
+        }
       }
+
+      if (chatworkRoomId == null) {
+        final normalizedTarget = _normalizeSiteName(widget.siteName);
+        final allSites = await supabase
+            .from('sites')
+            .select('name, chatwork_room_id, is_deleted')
+            .eq('is_deleted', false);
+        for (final row in allSites) {
+          final rowName = _normalizeSiteName(row['name']?.toString() ?? '');
+          if (rowName == normalizedTarget) {
+            final rawRoomId = row['chatwork_room_id']?.toString().trim();
+            if (rawRoomId != null && rawRoomId.isNotEmpty) {
+              chatworkRoomId = rawRoomId;
+            }
+            break;
+          }
+        }
+      }
+
       final int newSeq = currentSeq + 1;
 
       await supabase
@@ -725,6 +773,7 @@ class _OrderPageState extends State<OrderPage> {
         'place': placeController.text.trim(),
         'attachment_url': attachmentUrl,
         'attachment_name': attachmentName,
+        'admin_name': normalizedInputUser,
         'client_id': clientId,
         'ip_address': ipAddress,
         'user_agent': userAgent,
@@ -734,7 +783,6 @@ class _OrderPageState extends State<OrderPage> {
         'updated_at': nowUtcIso,
       });
 
-      // 共通通知本文の生成（複数添付時はファイル名を並べて通知）
       final String formattedDueDate = dueDate?.toIso8601String().substring(0, 10) ?? '未指定';
       final String attachmentNotice = uploadedNames.isEmpty
           ? ''
@@ -744,69 +792,75 @@ class _OrderPageState extends State<OrderPage> {
 
       final String notificationBody =
           "現場：${widget.siteName}\n"
+          "入力者：$displayInputUser\n"
           "連番：$newSeq\n"
           "品名：${itemController.text.trim()}\n"
           "希望納期：$formattedDueDate $dueTimeType $dueTime\n"
           "最短希望：${isFast ? 'あり' : 'なし'}\n"
           "$attachmentNotice";
 
-      // データベースから対象現場の担当者を動的取得
       final targetSitesQuery = await supabase
           .from('manager_target_sites')
-          .select('manager_id, site_name')
-          .or('site_name.eq.${widget.siteName},site_name.eq.全現場');
+          .select('manager_id, site_name');
 
-      List matchedManagers = [];
-      if (targetSitesQuery.isNotEmpty) {
-        final List<int> managerIds = targetSitesQuery
-            .map((row) => row['manager_id'] as int)
-            .toSet()
-            .toList();
-
-        if (managerIds.isNotEmpty) {
-          final managersRes = await supabase
-              .from('messaging_managers')
-              .select()
-              .inFilter('id', managerIds);
-          matchedManagers = List.from(managersRes);
+      final normalizedOrderSite = _normalizeSiteName(widget.siteName);
+      final Set<int> matchedManagerIds = {};
+      for (final row in targetSitesQuery) {
+        final rawTargetSite = row['site_name']?.toString() ?? '';
+        final normalizedTargetSite = _normalizeSiteName(rawTargetSite);
+        if (normalizedTargetSite == '全現場' || normalizedTargetSite == normalizedOrderSite) {
+          final mgrId = row['manager_id'];
+          if (mgrId is int) {
+            matchedManagerIds.add(mgrId);
+          } else if (mgrId != null) {
+            final parsed = int.tryParse(mgrId.toString());
+            if (parsed != null) matchedManagerIds.add(parsed);
+          }
         }
       }
 
-      // Chatworkメンションの動的生成
-      String chatworkMentions = "";
-      for (var mgr in matchedManagers) {
-        final cwId = mgr['chatwork_id'];
-        final mgrName = mgr['manager_name'];
-        if (cwId != null && cwId.toString().trim().isNotEmpty) {
-          chatworkMentions += "[To:$cwId]発注担当者（$mgrName）\n";
+      List<Map<String, dynamic>> matchedManagers = [];
+      if (matchedManagerIds.isNotEmpty) {
+        final managersRes = await supabase
+            .from('messaging_managers')
+            .select()
+            .inFilter('id', matchedManagerIds.toList());
+        matchedManagers = List<Map<String, dynamic>>.from(managersRes);
+      }
+
+      final StringBuffer mentionsBuffer = StringBuffer();
+      final Set<String> addedChatworkIds = {};
+      for (final mgr in matchedManagers) {
+        final cwId = mgr['chatwork_id']?.toString().trim() ?? '';
+        final mgrName = mgr['manager_name']?.toString().trim() ?? '';
+        if (_shouldMentionChatworkId(cwId) && !addedChatworkIds.contains(cwId)) {
+          addedChatworkIds.add(cwId);
+          mentionsBuffer.writeln('[To:$cwId]発注担当者（$mgrName）');
         }
       }
 
-      if (chatworkMentions.isEmpty) {
-        chatworkMentions = "[To:11546460]発注担当者（山本治）\n";
-      }
-
+      final String chatworkMentions = mentionsBuffer.toString();
       final String chatMessage =
           "$chatworkMentions"
           "[info][title]新規発注通知[/title]"
           "$notificationBody"
           "[/info]";
 
-      // ------------------------------------------------------------
-      // 【Chatwork ルームIDの切り替え設定】
-      // 本番用 RoomID : '443889728'
-      // テスト用 RoomID : '443486810' (山本様用)
-      // ------------------------------------------------------------
-      await supabase.functions.invoke(
-        'send-chatwork',
-        body: {
-          'roomId': '443889728', // ★テスト時は '443486810'。本番稼働時は '443889728' に書き換え
-          'apiToken': 'c0138617300d4b0765177d802d7fdc1b',
-          'message': chatMessage,
-        },
-      );
+      bool chatworkSent = false;
+      if (chatworkRoomId != null && chatworkRoomId.isNotEmpty) {
+        await supabase.functions.invoke(
+          'send-chatwork',
+          body: {
+            'roomId': chatworkRoomId,
+            'apiToken': 'c0138617300d4b0765177d802d7fdc1b',
+            'message': chatMessage,
+          },
+        );
+        chatworkSent = true;
+      } else {
+        debugPrint('Chatwork roomID未設定のため送信をスキップしました（現場: ${widget.siteName}）');
+      }
 
-      // LINE 通知送信
       final List<String> targetLineUserIds = [];
       for (var mgr in matchedManagers) {
         if (mgr['send_line'] == true && mgr['line_user_id'] != null) {
@@ -835,7 +889,13 @@ class _OrderPageState extends State<OrderPage> {
 
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text("発注を登録し、ChatworkおよびLINEへ通知を送信しました")),
+          SnackBar(
+            content: Text(
+              chatworkSent
+                  ? "発注を登録し、Chatwork通知を送信しました"
+                  : "発注を登録しました（Chatwork roomID未設定のためチャット送信はスキップ）",
+            ),
+          ),
         );
         Navigator.pop(context);
       }
