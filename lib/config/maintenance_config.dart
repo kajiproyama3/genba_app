@@ -1,6 +1,6 @@
 import 'package:flutter/material.dart';
 
-const bool kIsMaintenanceMode = true;
+const bool kIsMaintenanceMode = false;
 
 const String kMaintenanceTitle = 'ただいまシステム移行（メンテナンス）中です';
 
