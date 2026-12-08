@@ -15,24 +15,15 @@ class _HomePageState extends State<HomePage> {
   static const String _manualInputOption = '__MANUAL_INPUT__';
 
   final _supabase = Supabase.instance.client;
-<<<<<<< HEAD
   final TextEditingController _manualNameController = TextEditingController();
-=======
->>>>>>> stg
 
   List<String> _siteList = [];
-  List<String> _siteManagerNames = [];
   String? _selectedSite;
-<<<<<<< HEAD
-  String? _selectedInputUser;
-=======
 
   // 選択中の現場に紐づく入力者（現場責任者）リスト
   List<String> _siteManagerNames = [];
   String? _selectedInputUser;
-  final TextEditingController _manualNameController = TextEditingController();
 
->>>>>>> stg
   bool _isLoading = true;
   bool _isLoadingUsers = false;
   bool _isProcessing = false;
@@ -54,8 +45,6 @@ class _HomePageState extends State<HomePage> {
     super.dispose();
   }
 
-<<<<<<< HEAD
-=======
   String _normalizeText(String raw) {
     return raw
         .replaceAll(RegExp(r'[\r\n]+'), ' ')
@@ -64,7 +53,6 @@ class _HomePageState extends State<HomePage> {
         .trim();
   }
 
->>>>>>> stg
   Future<void> _fetchSites() async {
     try {
       final response = await _supabase
@@ -84,7 +72,6 @@ class _HomePageState extends State<HomePage> {
             : null;
 
         setState(() {
-<<<<<<< HEAD
           _siteList = sites;
           _selectedSite = nextSite;
           _isLoading = false;
@@ -92,22 +79,6 @@ class _HomePageState extends State<HomePage> {
 
         if (nextSite != null) {
           await _fetchManagersForSite(nextSite);
-=======
-          _siteList = data.map((e) => e['name'].toString()).toList();
-
-          if (_siteList.isNotEmpty) {
-            if (_selectedSite == null || !_siteList.contains(_selectedSite)) {
-              _selectedSite = _siteList.first;
-            }
-          } else {
-            _selectedSite = null;
-          }
-          _isLoading = false;
-        });
-
-        if (_selectedSite != null) {
-          await _fetchManagersForSite(_selectedSite!);
->>>>>>> stg
         }
       }
     } catch (e) {
@@ -121,38 +92,6 @@ class _HomePageState extends State<HomePage> {
     }
   }
 
-<<<<<<< HEAD
-  Future<void> _fetchManagersForSite(String siteName) async {
-    setState(() {
-      _isLoadingUsers = true;
-      _selectedInputUser = null;
-    });
-
-    try {
-      final List<String> names = [];
-
-      final targetRows = await _supabase
-          .from('manager_target_sites')
-          .select('manager_id')
-          .or('site_name.eq.$siteName,site_name.eq.全現場');
-
-      final managerIds = (targetRows as List<dynamic>)
-          .map((row) => row['manager_id'])
-          .where((id) => id != null)
-          .toSet()
-          .toList();
-
-      if (managerIds.isNotEmpty) {
-        final managerRows = await _supabase
-            .from('messaging_managers')
-            .select('manager_name')
-            .inFilter('id', managerIds)
-            .order('id', ascending: true);
-
-        for (final row in (managerRows as List<dynamic>)) {
-          final name = row['manager_name']?.toString().trim();
-          if (name != null && name.isNotEmpty && !names.contains(name)) {
-=======
   /// 選択中の現場名に紐づく現場責任者（入力者候補）を取得（「全現場」は除外）
   Future<void> _fetchManagersForSite(
     String siteName, {
@@ -199,7 +138,6 @@ class _HomePageState extends State<HomePage> {
           final name = row['manager_name']?.toString().trim() ?? '';
           if (name.isNotEmpty && !seen.contains(name)) {
             seen.add(name);
->>>>>>> stg
             names.add(name);
           }
         }
@@ -208,8 +146,6 @@ class _HomePageState extends State<HomePage> {
       if (mounted) {
         setState(() {
           _siteManagerNames = names;
-<<<<<<< HEAD
-=======
 
           if (preferredUserName != null && names.contains(preferredUserName)) {
             _selectedInputUser = preferredUserName;
@@ -225,74 +161,21 @@ class _HomePageState extends State<HomePage> {
             // 該当現場に責任者が1人も登録されていない場合は手入力モードにする
             _selectedInputUser = _manualInputOption;
           }
->>>>>>> stg
           _isLoadingUsers = false;
         });
       }
     } catch (e) {
-<<<<<<< HEAD
-      debugPrint('現場責任者取得エラー: $e');
-      if (mounted) {
-        setState(() {
-          _siteManagerNames = [];
-=======
       debugPrint('入力者候補取得エラー: $e');
       if (mounted) {
         setState(() {
           _siteManagerNames = [];
           _selectedInputUser = _manualInputOption;
->>>>>>> stg
           _isLoadingUsers = false;
         });
       }
     }
   }
 
-<<<<<<< HEAD
-  Future<void> _onProceedPressed() async {
-    if (_selectedSite == null || _isProcessing) return;
-
-    String inputUserName = '';
-    if (isManualMode) {
-      inputUserName = _manualNameController.text.trim();
-      if (inputUserName.isEmpty) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('入力者名を入力してください。')),
-        );
-        return;
-      }
-    } else {
-      if (_selectedInputUser == null || _selectedInputUser!.isEmpty) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('入力者を選択してください。')),
-        );
-        return;
-      }
-      inputUserName = _selectedInputUser!;
-    }
-
-    setState(() {
-      _isProcessing = true;
-    });
-
-    try {
-      if (mounted) {
-        await Navigator.push(
-          context,
-          MaterialPageRoute(
-            builder: (context) => TopPage(
-              siteName: _selectedSite!,
-            ),
-          ),
-        );
-        await _fetchSites();
-      }
-    } finally {
-      if (mounted) {
-        setState(() {
-          _isProcessing = false;
-        });
-=======
   /// 手入力された名前が、他の現場（有効な現場）に既に登録されているか検索
   Future<List<String>> _findOtherSitesForUserName(
     String inputName,
@@ -448,10 +331,11 @@ class _HomePageState extends State<HomePage> {
       if (isManual) {
         // 既に現在の現場の一覧に同名がある場合はそのまま次へ
         final normalizedInput = _normalizeText(resolvedUserName);
-        final String? existingInCurrentSite = _siteManagerNames.cast<String?>().firstWhere(
-              (name) => name != null && _normalizeText(name) == normalizedInput,
-              orElse: () => null,
-            );
+        final String? existingInCurrentSite =
+            _siteManagerNames.cast<String?>().firstWhere(
+                  (name) => name != null && _normalizeText(name) == normalizedInput,
+                  orElse: () => null,
+                );
 
         if (existingInCurrentSite != null) {
           await _navigateToTopPage(currentSite, existingInCurrentSite);
@@ -552,13 +436,10 @@ class _HomePageState extends State<HomePage> {
     } finally {
       if (mounted) {
         setState(() => _isProcessing = false);
->>>>>>> stg
       }
     }
   }
 
-<<<<<<< HEAD
-=======
   Future<void> _navigateToTopPage(String siteName, String inputUserName) async {
     if (!mounted) return;
     await Navigator.push(
@@ -573,7 +454,6 @@ class _HomePageState extends State<HomePage> {
     await _fetchSites();
   }
 
->>>>>>> stg
   @override
   Widget build(BuildContext context) {
     final bool isManualMode = _selectedInputUser == _manualInputOption;
@@ -736,11 +616,7 @@ class _HomePageState extends State<HomePage> {
                                                 const DropdownMenuItem<String>(
                                                   value: _manualInputOption,
                                                   child: Text(
-<<<<<<< HEAD
-                                                    'その他（手入力） メンション通知なし',
-=======
                                                     'その他（手入力）',
->>>>>>> stg
                                                     style: TextStyle(
                                                       fontSize: 17,
                                                       color: Color(0xFF1A73E8),
@@ -790,11 +666,7 @@ class _HomePageState extends State<HomePage> {
 
                             const SizedBox(height: 28),
 
-<<<<<<< HEAD
                             // 発注・返却・故障/交換へ ボタン
-=======
-                            // 発注・返却へ ボタン
->>>>>>> stg
                             SizedBox(
                               width: double.infinity,
                               height: 50,
