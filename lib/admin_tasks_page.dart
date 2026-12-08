@@ -14,6 +14,7 @@ class AdminTasksPage extends StatefulWidget {
 class _AdminTasksPageState extends State<AdminTasksPage> {
   final _supabase = Supabase.instance.client;
   final _siteController = TextEditingController();
+  final _siteRoomIdController = TextEditingController(); // ★ Chatwork roomID用
   final _adminController = TextEditingController();
   final _pass1Controller = TextEditingController();
   final _pass2Controller = TextEditingController();
@@ -23,6 +24,7 @@ class _AdminTasksPageState extends State<AdminTasksPage> {
   // ★ 運送業者マスタ用コントローラー
   final _shippingCompanyNameController = TextEditingController();
   final _sortOrderController = TextEditingController();
+  final _trackingUrlController = TextEditingController(); // ★ 追跡URL用
 
   String? _selectedSiteId;
   List<Map<String, dynamic>> _siteList = [];
@@ -63,6 +65,7 @@ class _AdminTasksPageState extends State<AdminTasksPage> {
   @override
   void dispose() {
     _siteController.dispose();
+    _siteRoomIdController.dispose(); // ★ 追加
     _adminController.dispose();
     _pass1Controller.dispose();
     _pass2Controller.dispose();
@@ -70,10 +73,36 @@ class _AdminTasksPageState extends State<AdminTasksPage> {
     _chatworkIdController.dispose();
     _shippingCompanyNameController.dispose(); // ★ 追加
     _sortOrderController.dispose(); // ★ 追加
+    _trackingUrlController.dispose(); // ★ 追加
     super.dispose();
   }
 
-  Future<void> _fetchSites() async {
+  // ★ 全角数字（０〜９）を半角数字（0〜9）に変換する関数
+  String _toHalfWidthDigits(String input) {
+    const fullWidth = '０１２３４５６７８９';
+    const halfWidth = '0123456789';
+    final buffer = StringBuffer();
+    for (final ch in input.runes) {
+      final charStr = String.fromCharCode(ch);
+      final idx = fullWidth.indexOf(charStr);
+      buffer.write(idx != -1 ? halfWidth[idx] : charStr);
+    }
+    return buffer.toString();
+  }
+
+  // ★ roomID 入力値の正規化（空文字や空白のみの場合は null を返す）
+  String? _normalizeRoomId(String raw) {
+    final trimmed = _toHalfWidthDigits(raw).trim();
+    return trimmed.isEmpty ? null : trimmed;
+  }
+
+  // ★ 追跡URL 入力値の正規化（空文字や空白のみの場合は null を返す）
+  String? _normalizeTrackingUrl(String raw) {
+    final trimmed = raw.trim();
+    return trimmed.isEmpty ? null : trimmed;
+  }
+
+  Future<void> _fetchSites({bool clearInputs = true}) async {
     try {
       final response = await _supabase
           .from('sites')
@@ -83,6 +112,10 @@ class _AdminTasksPageState extends State<AdminTasksPage> {
       setState(() {
         _siteList = List<Map<String, dynamic>>.from(response);
         _selectedSiteId = null;
+        if (clearInputs) {
+          _siteController.clear();
+          _siteRoomIdController.clear();
+        }
       });
     } catch (e) {
       _showSnackBar('現場一覧の取得に失敗しました: $e');
@@ -91,10 +124,13 @@ class _AdminTasksPageState extends State<AdminTasksPage> {
 
   Future<void> _addSite() async {
     final name = _siteController.text.trim();
+    final roomId = _normalizeRoomId(_siteRoomIdController.text);
+
     if (name.isEmpty) {
       _showSnackBar('現場名を入力してください');
       return;
     }
+
     setState(() => _isLoading = true);
     try {
       final existing = await _supabase
@@ -107,24 +143,71 @@ class _AdminTasksPageState extends State<AdminTasksPage> {
         if (existing['is_deleted'] == true) {
           final restore = await _showDialog('復元確認', '削除済みの現場「$name」を復元しますか？');
           if (restore == true) {
-            await _supabase.from('sites').update({'is_deleted': false}).eq('id', existing['id']);
+            final updatePayload = <String, dynamic>{'is_deleted': false};
+            if (roomId != null) {
+              updatePayload['chatwork_room_id'] = roomId;
+            }
+            await _supabase.from('sites').update(updatePayload).eq('id', existing['id']);
             _showSnackBar('現場「$name」を復元しました');
-            _siteController.clear();
-            _fetchSites();
+            await _fetchSites(clearInputs: true);
           }
         } else {
-          _showSnackBar('その現場名は既に登録されています');
+          _showSnackBar('その現場名は既に登録されています（roomID変更はプルダウン選択後に「更新」を押してください）');
         }
       } else {
-        await _supabase.from('sites').insert({'name': name, 'is_deleted': false});
-        _showSnackBar('現場「$name」を追加しました');
-        _siteController.clear();
-        _fetchSites();
+        await _supabase.from('sites').insert({
+          'name': name,
+          'chatwork_room_id': roomId,
+          'is_deleted': false,
+        });
+        _showSnackBar(
+          roomId != null
+              ? '現場「$name」（roomID: $roomId）を追加しました'
+              : '現場「$name」（roomID未設定）を追加しました',
+        );
+        await _fetchSites(clearInputs: true);
       }
     } catch (e) {
       _showSnackBar('追加に失敗しました: $e');
     } finally {
-      setState(() => _isLoading = false);
+      if (mounted) setState(() => _isLoading = false);
+    }
+  }
+
+  // ★ 選択中現場の現場名・Chatwork roomID 更新
+  Future<void> _updateSite() async {
+    if (_selectedSiteId == null) {
+      _showSnackBar('更新する現場をプルダウンから選択してください');
+      return;
+    }
+
+    final name = _siteController.text.trim();
+    final roomId = _normalizeRoomId(_siteRoomIdController.text);
+
+    if (name.isEmpty) {
+      _showSnackBar('現場名を入力してください');
+      return;
+    }
+
+    final confirm = await _showDialog(
+      '更新確認',
+      '現場「$name」の情報を更新してもよろしいですか？\nChatwork roomID: ${roomId ?? "未設定（通知なし）"}',
+    );
+    if (confirm != true) return;
+
+    setState(() => _isLoading = true);
+    try {
+      await _supabase.from('sites').update({
+        'name': name,
+        'chatwork_room_id': roomId,
+      }).eq('id', _selectedSiteId!);
+
+      _showSnackBar('現場「$name」を更新しました');
+      await _fetchSites(clearInputs: true);
+    } catch (e) {
+      _showSnackBar('更新に失敗しました: $e');
+    } finally {
+      if (mounted) setState(() => _isLoading = false);
     }
   }
 
@@ -141,11 +224,11 @@ class _AdminTasksPageState extends State<AdminTasksPage> {
     try {
       await _supabase.from('sites').update({'is_deleted': true}).eq('id', _selectedSiteId!);
       _showSnackBar('現場「${site['name']}」を削除しました');
-      _fetchSites();
+      await _fetchSites(clearInputs: true);
     } catch (e) {
       _showSnackBar('削除に失敗しました: $e');
     } finally {
-      setState(() => _isLoading = false);
+      if (mounted) setState(() => _isLoading = false);
     }
   }
 
@@ -201,7 +284,7 @@ class _AdminTasksPageState extends State<AdminTasksPage> {
     } catch (e) {
       _showSnackBar('追加に失敗しました: $e');
     } finally {
-      setState(() => _isLoading = false);
+      if (mounted) setState(() => _isLoading = false);
     }
   }
 
@@ -281,19 +364,6 @@ class _AdminTasksPageState extends State<AdminTasksPage> {
   // ★ 空白（全角・半角）を除外した正規化用文字列取得関数
   String _normalizeName(String name) {
     return name.replaceAll(RegExp(r'\s+'), '');
-  }
-
-  // ★ 全角数字（０〜９）を半角数字（0〜9）に変換する関数
-  String _toHalfWidthDigits(String input) {
-    const fullWidth = '０１２３４５６７８９';
-    const halfWidth = '0123456789';
-    final buffer = StringBuffer();
-    for (final ch in input.runes) {
-      final charStr = String.fromCharCode(ch);
-      final idx = fullWidth.indexOf(charStr);
-      buffer.write(idx != -1 ? halfWidth[idx] : charStr);
-    }
-    return buffer.toString();
   }
 
   // 「追加」ボタン処理（新規作成）
@@ -526,6 +596,7 @@ class _AdminTasksPageState extends State<AdminTasksPage> {
         _selectedShippingCompanyId = null;
         _shippingCompanyNameController.clear();
         _sortOrderController.clear();
+        _trackingUrlController.clear();
       });
     } catch (e) {
       _showSnackBar('運送業者一覧の取得に失敗しました: $e');
@@ -535,6 +606,7 @@ class _AdminTasksPageState extends State<AdminTasksPage> {
   Future<void> _addShippingCompany() async {
     final name = _shippingCompanyNameController.text.trim();
     final rawSortOrder = _sortOrderController.text.trim();
+    final trackingUrl = _normalizeTrackingUrl(_trackingUrlController.text);
 
     if (name.isEmpty) {
       _showSnackBar('運送業者名を入力してください');
@@ -562,6 +634,7 @@ class _AdminTasksPageState extends State<AdminTasksPage> {
       await _supabase.from('shipping_companies').insert({
         'name': name,
         'sort_order': sortOrder,
+        'tracking_url': trackingUrl,
       });
       _showSnackBar('運送業者「$name」（表示順: $sortOrder）を追加しました');
       await _fetchShippingCompanies();
@@ -580,6 +653,7 @@ class _AdminTasksPageState extends State<AdminTasksPage> {
 
     final name = _shippingCompanyNameController.text.trim();
     final rawSortOrder = _sortOrderController.text.trim();
+    final trackingUrl = _normalizeTrackingUrl(_trackingUrlController.text);
 
     if (name.isEmpty) {
       _showSnackBar('運送業者名を入力してください');
@@ -596,7 +670,7 @@ class _AdminTasksPageState extends State<AdminTasksPage> {
 
     final confirm = await _showDialog(
       '更新確認',
-      '運送業者「$name」（表示順: $sortOrder）に更新してもよろしいですか？',
+      '運送業者「$name」（表示順: $sortOrder）に更新してもよろしいですか？\n追跡URL: ${trackingUrl ?? "未設定"}',
     );
     if (confirm != true) return;
 
@@ -605,6 +679,7 @@ class _AdminTasksPageState extends State<AdminTasksPage> {
       await _supabase.from('shipping_companies').update({
         'name': name,
         'sort_order': sortOrder,
+        'tracking_url': trackingUrl,
       }).eq('id', _selectedShippingCompanyId!);
       _showSnackBar('運送業者を更新しました');
       await _fetchShippingCompanies();
@@ -766,7 +841,7 @@ class _AdminTasksPageState extends State<AdminTasksPage> {
             'shipping_company': '運送業者',
             'tracking_number': '追跡番号',
             'status': '状態',
-            'admin_name': '管理者名',
+            'admin_name': '入力者',
             'attachment_name': '添付',
             'action_at': '作成日時',
             'updated_at': '元更新日時',
@@ -818,7 +893,7 @@ class _AdminTasksPageState extends State<AdminTasksPage> {
             'hamacho': '浜町',
             'taisho': '大正',
             'status': '状態',
-            'admin_name': '管理者名',
+            'admin_name': '入力者',
             'attachment_name': '添付',
             'history_created_at': '作成日時',
             'updated_at': '元更新日時',
@@ -861,7 +936,7 @@ class _AdminTasksPageState extends State<AdminTasksPage> {
             'is_repair': '現場修理',
             'is_return': '返却',
             'status': '状態',
-            'admin_name': '管理者名',
+            'admin_name': '入力者',
             'attachment_name': '添付',
             'changed_at': '作成日時',
             'updated_at': '元更新日時',
@@ -895,7 +970,7 @@ class _AdminTasksPageState extends State<AdminTasksPage> {
             'site_name': '現場名',
             'input_site': '入力現場',
             'content': 'メッセージ',
-            'admin_name': '管理者名',
+            'admin_name': '入力者',
             'created_at': '作成日時',
           },
           dateFields: ['date'],
@@ -912,6 +987,7 @@ class _AdminTasksPageState extends State<AdminTasksPage> {
           columnMap: {
             'id': 'No',
             'name': '現場名',
+            'chatwork_room_id': 'ChatworkルームID',
             'site_seq': '発注連番',
             'return_seq': '返却連番',
             'is_deleted': 'フラグ',
@@ -961,6 +1037,7 @@ class _AdminTasksPageState extends State<AdminTasksPage> {
             'id': 'No',
             'name': '運送業者名',
             'sort_order': '表示順',
+            'tracking_url': '追跡URL',
             'created_at': '作成日時',
           },
           dateTimeFields: ['created_at'],
@@ -1146,20 +1223,48 @@ class _AdminTasksPageState extends State<AdminTasksPage> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  // --- ① 現場名追加・削除 ---
-                  const Text('①現場名追加・削除', style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
+                  // --- ① 現場名追加・更新・削除 ---
+                  const Text('①現場名追加・削除（Chatwork roomID）', style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
                   const SizedBox(height: 2),
-                  const Center(child: Text('現場名を入力して追加、もしくはプルダウンから選んで削除', style: TextStyle(fontSize: 12))),
+                  const Center(
+                    child: Text(
+                      '現場名とroomID(任意)を入力して「追加」、またはプルダウンから選んで「更新」・未選択時は「追加」',
+                      style: TextStyle(fontSize: 11),
+                      textAlign: TextAlign.center,
+                    ),
+                  ),
                   const SizedBox(height: 6),
                   Row(
                     children: [
                       Expanded(
+                        flex: 3,
                         child: Container(
                           height: 42,
                           color: Colors.white,
                           child: TextField(
                             controller: _siteController,
-                            decoration: const InputDecoration(border: OutlineInputBorder(), contentPadding: EdgeInsets.symmetric(horizontal: 8)),
+                            decoration: const InputDecoration(
+                              labelText: '現場名',
+                              border: OutlineInputBorder(),
+                              contentPadding: EdgeInsets.symmetric(horizontal: 8),
+                            ),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 6),
+                      Expanded(
+                        flex: 2,
+                        child: Container(
+                          height: 42,
+                          color: Colors.white,
+                          child: TextField(
+                            controller: _siteRoomIdController,
+                            keyboardType: TextInputType.number,
+                            decoration: const InputDecoration(
+                              labelText: 'Chatwork roomID（任意）',
+                              border: OutlineInputBorder(),
+                              contentPadding: EdgeInsets.symmetric(horizontal: 8),
+                            ),
                           ),
                         ),
                       ),
@@ -1168,7 +1273,10 @@ class _AdminTasksPageState extends State<AdminTasksPage> {
                         height: 38,
                         child: ElevatedButton(
                           onPressed: _addSite,
-                          style: ElevatedButton.styleFrom(backgroundColor: greenHeaderColor, shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20))),
+                          style: ElevatedButton.styleFrom(
+                            backgroundColor: greenHeaderColor,
+                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+                          ),
                           child: const Text('追加', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
                         ),
                       ),
@@ -1187,22 +1295,51 @@ class _AdminTasksPageState extends State<AdminTasksPage> {
                               isExpanded: true,
                               value: _selectedSiteId,
                               items: _siteList.map((site) {
+                                final rawRoomId = site['chatwork_room_id']?.toString().trim() ?? '';
+                                final roomLabel = rawRoomId.isEmpty ? 'roomID: 未設定' : 'roomID: $rawRoomId';
                                 return DropdownMenuItem<String>(
                                   value: site['id'].toString(),
-                                  child: Text(site['name'].toString()),
+                                  child: Text('${site['name']} （$roomLabel）'),
                                 );
                               }).toList(),
-                              onChanged: (val) => setState(() => _selectedSiteId = val),
+                              onChanged: (val) {
+                                setState(() {
+                                  _selectedSiteId = val;
+                                  if (val == null) {
+                                    _siteController.clear();
+                                    _siteRoomIdController.clear();
+                                  } else {
+                                    final site = _siteList.firstWhere((e) => e['id'].toString() == val);
+                                    _siteController.text = site['name']?.toString() ?? '';
+                                    _siteRoomIdController.text = site['chatwork_room_id']?.toString() ?? '';
+                                  }
+                                });
+                              },
                             ),
                           ),
                         ),
                       ),
-                      const SizedBox(width: 8),
+                      const SizedBox(width: 6),
+                      SizedBox(
+                        height: 38,
+                        child: ElevatedButton(
+                          onPressed: _updateSite,
+                          style: ElevatedButton.styleFrom(
+                            backgroundColor: lightGreenColor,
+                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+                          ),
+                          child: const Text('更新', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
+                        ),
+                      ),
+                      const SizedBox(width: 6),
                       SizedBox(
                         height: 38,
                         child: ElevatedButton(
                           onPressed: _deleteSite,
-                          style: ElevatedButton.styleFrom(backgroundColor: Colors.purple, shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20))),
+                          style: ElevatedButton.styleFrom(
+                            backgroundColor: Colors.purple,
+                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+                          ),
                           child: const Text('削除', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
                         ),
                       ),
@@ -1506,7 +1643,7 @@ class _AdminTasksPageState extends State<AdminTasksPage> {
                   const SizedBox(height: 2),
                   const Center(
                     child: Text(
-                      '運送業者と表示順(数字)を入力して「追加」、\nもしくはプルダウンから選んで表示順変更し「更新」または「削除」',
+                      '運送業者・表示順(数字)・追跡URL(任意)を入力して「追加」、\nもしくはプルダウンから選んで変更し「更新」または「削除」',
                       style: TextStyle(fontSize: 11),
                       textAlign: TextAlign.center,
                     ),
@@ -1563,6 +1700,22 @@ class _AdminTasksPageState extends State<AdminTasksPage> {
                     ],
                   ),
                   const SizedBox(height: 6),
+                  // ★ 追跡URL入力欄
+                  Container(
+                    height: 42,
+                    color: Colors.white,
+                    child: TextField(
+                      controller: _trackingUrlController,
+                      keyboardType: TextInputType.url,
+                      decoration: const InputDecoration(
+                        labelText: '追跡URL（任意）',
+                        hintText: 'https://...',
+                        border: OutlineInputBorder(),
+                        contentPadding: EdgeInsets.symmetric(horizontal: 8),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 6),
                   Row(
                     children: [
                       Expanded(
@@ -1575,9 +1728,11 @@ class _AdminTasksPageState extends State<AdminTasksPage> {
                               isExpanded: true,
                               value: _selectedShippingCompanyId,
                               items: _shippingCompanyList.map((company) {
+                                final rawUrl = company['tracking_url']?.toString().trim() ?? '';
+                                final urlLabel = rawUrl.isEmpty ? 'URL: 未設定' : 'URLあり';
                                 return DropdownMenuItem<String>(
                                   value: company['id'].toString(),
-                                  child: Text('${company['name']} （表示順: ${company['sort_order']}）'),
+                                  child: Text('${company['name']} （表示順: ${company['sort_order']} / $urlLabel）'),
                                 );
                               }).toList(),
                               onChanged: (val) {
@@ -1586,10 +1741,12 @@ class _AdminTasksPageState extends State<AdminTasksPage> {
                                   if (val == null) {
                                     _shippingCompanyNameController.clear();
                                     _sortOrderController.clear();
+                                    _trackingUrlController.clear();
                                   } else {
                                     final company = _shippingCompanyList.firstWhere((e) => e['id'].toString() == val);
                                     _shippingCompanyNameController.text = company['name'] ?? '';
                                     _sortOrderController.text = (company['sort_order'] ?? '').toString();
+                                    _trackingUrlController.text = company['tracking_url']?.toString() ?? '';
                                   }
                                 });
                               },

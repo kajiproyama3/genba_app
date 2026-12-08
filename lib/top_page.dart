@@ -10,8 +10,13 @@ import 'edit_repair_page.dart';
 
 class TopPage extends StatefulWidget {
   final String siteName;
+  final String? inputUserName;
 
-  const TopPage({super.key, required this.siteName});
+  const TopPage({
+    super.key,
+    required this.siteName,
+    this.inputUserName,
+  });
 
   @override
   State<TopPage> createState() => _TopPageState();
@@ -30,6 +35,14 @@ class _TopPageState extends State<TopPage> {
   void initState() {
     super.initState();
     _fetchData();
+  }
+
+  String _buildHeaderTitle() {
+    final trimmedUser = widget.inputUserName?.trim();
+    if (trimmedUser != null && trimmedUser.isNotEmpty) {
+      return '現場TOP画面（${widget.siteName}）（$trimmedUser）';
+    }
+    return '現場TOP画面（${widget.siteName}）';
   }
 
   Future<void> _fetchData() async {
@@ -152,6 +165,16 @@ class _TopPageState extends State<TopPage> {
     return str;
   }
 
+  String _extractShippingField(Map item, List<String> keys) {
+    for (final key in keys) {
+      final val = item[key];
+      if (val != null && val.toString().trim().isNotEmpty) {
+        return val.toString().trim();
+      }
+    }
+    return '';
+  }
+
   Widget _buildColoredCheckBox(bool isChecked) {
     return Container(
       width: 18,
@@ -238,14 +261,20 @@ class _TopPageState extends State<TopPage> {
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(
-        title: Text('現場TOP画面（${widget.siteName}）'),
+        title: Text(_buildHeaderTitle()),
         backgroundColor: const Color(0xFFEFF5B8),
         centerTitle: true,
       ),
       body: _isLoading
           ? const Center(child: CircularProgressIndicator())
           : SingleChildScrollView(
-              padding: const EdgeInsets.all(16.0),
+              // PC版スクロールバー操作用に右側のみ余白を確保
+              padding: const EdgeInsets.only(
+                left: 16.0,
+                top: 16.0,
+                right: 48.0,
+                bottom: 16.0,
+              ),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
@@ -266,7 +295,10 @@ class _TopPageState extends State<TopPage> {
                             Navigator.push(
                               context,
                               MaterialPageRoute(
-                                builder: (_) => OrderPage(siteName: widget.siteName),
+                                builder: (_) => OrderPage(
+                                  siteName: widget.siteName,
+                                  inputUserName: widget.inputUserName,
+                                ),
                               ),
                             ).then((_) => _fetchData());
                           },
@@ -289,7 +321,10 @@ class _TopPageState extends State<TopPage> {
                             Navigator.push(
                               context,
                               MaterialPageRoute(
-                                builder: (_) => ReturnPage(siteName: widget.siteName),
+                                builder: (_) => ReturnPage(
+                                  siteName: widget.siteName,
+                                  inputUserName: widget.inputUserName,
+                                ),
                               ),
                             ).then((_) => _fetchData());
                           },
@@ -312,7 +347,12 @@ class _TopPageState extends State<TopPage> {
                             Navigator.push(
                               context,
                               MaterialPageRoute(
-                                builder: (_) => AddRepairPage(siteData: {'site': widget.siteName}),
+                                builder: (_) => AddRepairPage(
+                                  siteData: {
+                                    'site': widget.siteName,
+                                    'input_user_name': widget.inputUserName,
+                                  },
+                                ),
                               ),
                             ).then((_) => _fetchData());
                           },
@@ -335,7 +375,10 @@ class _TopPageState extends State<TopPage> {
                             Navigator.push(
                               context,
                               MaterialPageRoute(
-                                builder: (_) => MessagePage(siteName: widget.siteName),
+                                builder: (_) => MessagePage(
+                                  siteName: widget.siteName,
+                                  inputUserName: widget.inputUserName,
+                                ),
                               ),
                             ).then((_) => _fetchData());
                           },
@@ -360,7 +403,7 @@ class _TopPageState extends State<TopPage> {
                         ? const Center(child: Text('メッセージはありません'))
                         : ListView.separated(
                             itemCount: _messages.length,
-                            separatorBuilder: (context, index) => const Divider(height: 16),
+                            separatorBuilder: (context, index) => const Divider(height: 16, color: Colors.black),
                             itemBuilder: (context, index) {
                               final item = _messages[index];
                               final dateStr = item['date']?.toString() ?? '';
@@ -397,7 +440,7 @@ class _TopPageState extends State<TopPage> {
                   const Text('最近の発注状況', style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
                   const SizedBox(height: 8),
                   Container(
-                    height: 280,
+                    height: 310,
                     width: double.infinity,
                     decoration: BoxDecoration(
                       color: const Color(0xFFEDF5FF),
@@ -409,9 +452,9 @@ class _TopPageState extends State<TopPage> {
                         ? const Center(child: Text('発注履歴はありません'))
                         : ListView.separated(
                             itemCount: _orders.length,
-                            separatorBuilder: (context, index) => const Divider(),
+                            separatorBuilder: (context, index) => const Divider(color: Colors.black),
                             itemBuilder: (context, index) {
-                              final item = _orders[index];
+                              final item = _orders[index] as Map;
                               final orderDate = item['date']?.toString();
                               final dueStr = (item['due'] == null || item['due'].toString().trim().isEmpty)
                                   ? '未設定'
@@ -421,6 +464,22 @@ class _TopPageState extends State<TopPage> {
                               final seqDisplay = (seq != null) ? '$seq' : '--';
                               final attachmentName = item['attachment_name']?.toString();
                               final hasAttachment = attachmentName != null && attachmentName.trim().isNotEmpty;
+                              final int statusVal = item['status'] is int ? item['status'] : 1;
+                              final bool isShipped = statusVal == 5;
+
+                              final carrier = _extractShippingField(item, [
+                                'carrier',
+                                'shipping_carrier',
+                                'shipping_company',
+                                'transport_company',
+                                'delivery_company',
+                              ]);
+                              final trackingNumber = _extractShippingField(item, [
+                                'tracking_number',
+                                'tracking_no',
+                                'slip_number',
+                                'invoice_number',
+                              ]);
 
                               return Stack(
                                 children: [
@@ -498,6 +557,28 @@ class _TopPageState extends State<TopPage> {
                                             Expanded(child: Text('${item['place'] ?? ''}', style: const TextStyle(fontSize: 13), maxLines: 2, overflow: TextOverflow.ellipsis)),
                                           ],
                                         ),
+                                        if (isShipped) ...[
+                                          const SizedBox(height: 4),
+                                          Row(
+                                            children: [
+                                              Expanded(
+                                                child: Text(
+                                                  '運送会社：${carrier.isNotEmpty ? carrier : '未設定'}',
+                                                  style: const TextStyle(fontSize: 13),
+                                                  overflow: TextOverflow.ellipsis,
+                                                ),
+                                              ),
+                                              const SizedBox(width: 12),
+                                              Expanded(
+                                                child: Text(
+                                                  '追跡番号：${trackingNumber.isNotEmpty ? trackingNumber : '未設定'}',
+                                                  style: const TextStyle(fontSize: 13),
+                                                  overflow: TextOverflow.ellipsis,
+                                                ),
+                                              ),
+                                            ],
+                                          ),
+                                        ],
                                         if (hasAttachment) ...[
                                           const SizedBox(height: 4),
                                           Text('添付：$attachmentName', style: const TextStyle(fontSize: 13), overflow: TextOverflow.ellipsis),
@@ -525,7 +606,11 @@ class _TopPageState extends State<TopPage> {
                                             onPressed: () => _checkAndNavigate(
                                               table: 'orders',
                                               id: item['id'],
-                                              destinationPage: EditOrderPage(orderId: item['id'], isManager: false),
+                                              destinationPage: EditOrderPage(
+                                                orderId: item['id'],
+                                                isManager: false,
+                                                inputUserName: widget.inputUserName,
+                                              ),
                                             ),
                                             child: const Text('編集', style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
                                           ),
@@ -556,7 +641,7 @@ class _TopPageState extends State<TopPage> {
                         ? const Center(child: Text('返却履歴はありません'))
                         : ListView.separated(
                             itemCount: _returns.length,
-                            separatorBuilder: (context, index) => const Divider(),
+                            separatorBuilder: (context, index) => const Divider(color: Colors.black),
                             itemBuilder: (context, index) {
                               final item = _returns[index];
                               final contactDate = item['contact_date']?.toString();
@@ -648,7 +733,11 @@ class _TopPageState extends State<TopPage> {
                                             onPressed: () => _checkAndNavigate(
                                               table: 'returns',
                                               id: item['id'],
-                                              destinationPage: EditReturnPage(returnData: item, isManager: false),
+                                              destinationPage: EditReturnPage(
+                                                returnData: item,
+                                                isManager: false,
+                                                inputUserName: widget.inputUserName,
+                                              ),
                                             ),
                                             child: const Text('編集', style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
                                           ),
@@ -679,7 +768,7 @@ class _TopPageState extends State<TopPage> {
                         ? const Center(child: Text('故障／交換依頼履歴はありません'))
                         : ListView.separated(
                             itemCount: _repairs.length,
-                            separatorBuilder: (context, index) => const Divider(),
+                            separatorBuilder: (context, index) => const Divider(color: Colors.black),
                             itemBuilder: (context, index) {
                               final item = _repairs[index];
                               final contactDate = item['contact_date']?.toString();
@@ -769,7 +858,11 @@ class _TopPageState extends State<TopPage> {
                                             onPressed: () => _checkAndNavigate(
                                               table: 'repairs',
                                               id: item['id'],
-                                              destinationPage: EditRepairPage(repairData: item, isManager: false),
+                                              destinationPage: EditRepairPage(
+                                                repairData: item,
+                                                isManager: false,
+                                                inputUserName: widget.inputUserName,
+                                              ),
                                             ),
                                             child: const Text('編集', style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
                                           ),

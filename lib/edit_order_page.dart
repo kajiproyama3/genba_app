@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:speech_to_text/speech_to_text.dart' as stt;
 import 'package:shared_preferences/shared_preferences.dart';
@@ -27,11 +28,13 @@ class _ExistingAttachmentItem {
 class EditOrderPage extends StatefulWidget {
   final int orderId;
   final bool isManager;
+  final String? inputUserName;
 
   const EditOrderPage({
     super.key,
     required this.orderId,
     required this.isManager,
+    this.inputUserName,
   });
 
   @override
@@ -81,7 +84,12 @@ class _EditOrderPageState extends State<EditOrderPage> {
     itemController = TextEditingController();
     placeController = TextEditingController();
     timeTextController = TextEditingController();
-    trackingNumberController = TextEditingController();
+    trackingNumberController = TextEditingController()
+      ..addListener(() {
+        if (mounted) {
+          setState(() {});
+        }
+      });
 
     itemFocusNode.addListener(_onFocusChange);
 
@@ -90,6 +98,31 @@ class _EditOrderPageState extends State<EditOrderPage> {
     }
 
     _fetchInitialData();
+  }
+
+  /// Chatworkメンション対象可否判定
+  /// 空文字・未登録、または末尾が '999' の場合はメンション対象外
+  bool _shouldMentionChatworkId(String cwId) {
+    final trimmed = cwId.trim();
+    if (trimmed.isEmpty) return false;
+    if (trimmed.endsWith('999')) return false;
+    return true;
+  }
+
+  String? _resolveAdminNameForSave() {
+    final passedInputUser =
+        (widget.inputUserName != null && widget.inputUserName!.trim().isNotEmpty)
+            ? widget.inputUserName!.trim()
+            : null;
+    if (passedInputUser != null) return passedInputUser;
+
+    if (widget.isManager) {
+      final sessionAdmin = AdminSession().currentAdminName?.trim();
+      if (sessionAdmin != null && sessionAdmin.isNotEmpty) {
+        return sessionAdmin;
+      }
+    }
+    return null;
   }
 
   Future<void> _fetchInitialData() async {
@@ -124,6 +157,82 @@ class _EditOrderPageState extends State<EditOrderPage> {
     } catch (e) {
       debugPrint('運送業者取得エラー: $e');
     }
+  }
+
+  // ★ 現在選択中の運送業者に紐づく追跡URLを取得
+  String? _getSelectedTrackingUrl() {
+    final companyName = selectedShippingCompany?.trim();
+    if (companyName == null || companyName.isEmpty) return null;
+
+    for (final company in shippingCompanies) {
+      if (company['name']?.toString().trim() == companyName) {
+        final url = company['tracking_url']?.toString().trim() ?? '';
+        return url.isEmpty ? null : url;
+      }
+    }
+    return null;
+  }
+
+  // ★ 外部の追跡サイトを開く
+  Future<void> _openTrackingUrl(String rawUrl) async {
+    final trimmed = rawUrl.trim();
+    if (trimmed.isEmpty) return;
+
+    final normalizedUrl = (trimmed.startsWith('http://') || trimmed.startsWith('https://'))
+        ? trimmed
+        : 'https://$trimmed';
+
+    try {
+      final uri = Uri.parse(normalizedUrl);
+      final launched = await launchUrl(uri, mode: LaunchMode.externalApplication);
+      if (!launched && mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('追跡サイトを開けませんでした')),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('URL起動エラー: $e')),
+        );
+      }
+    }
+  }
+
+  // ★ 追跡番号・備考欄の内容をクリップボードへコピー
+  Future<void> _copyTrackingNumber() async {
+    final text = trackingNumberController.text.trim();
+    if (text.isEmpty) return;
+
+    await Clipboard.setData(ClipboardData(text: text));
+    if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('コピーしました: $text')),
+      );
+    }
+  }
+
+  // ★ Chatwork通知用の配送・追跡情報ブロック生成（値がある項目のみ見出し付きで追加）
+  String _buildShippingNotificationBlock({
+    String? shippingCompany,
+    String? trackingUrl,
+    String? trackingNumber,
+  }) {
+    final buffer = StringBuffer();
+    final companyTrimmed = shippingCompany?.trim() ?? '';
+    final urlTrimmed = trackingUrl?.trim() ?? '';
+    final numberTrimmed = trackingNumber?.trim() ?? '';
+
+    if (companyTrimmed.isNotEmpty) {
+      buffer.write('\n運送業者：$companyTrimmed');
+    }
+    if (urlTrimmed.isNotEmpty) {
+      buffer.write('\n追跡URL：$urlTrimmed');
+    }
+    if (numberTrimmed.isNotEmpty) {
+      buffer.write('\n追跡番号：\n$numberTrimmed');
+    }
+    return buffer.toString();
   }
 
   bool _isMobileDevice(BuildContext context) {
@@ -214,7 +323,7 @@ class _EditOrderPageState extends State<EditOrderPage> {
         if (!exists) {
           shippingCompanies = [
             ...shippingCompanies,
-            {'name': savedCompany, 'sort_order': 9999},
+            {'name': savedCompany, 'sort_order': 9999, 'tracking_url': null},
           ];
         }
         selectedShippingCompany = savedCompany;
@@ -615,7 +724,6 @@ class _EditOrderPageState extends State<EditOrderPage> {
     );
   }
 
-  // 個別の既存ファイルを新しいファイルに変更する（その位置の既存添付を削除し、新規選択リストへ追加）
   Future<void> _replaceExistingAttachmentAt(int index, StateSetter setDialogState) async {
     try {
       final result = await FilePicker.platform.pickFiles(
@@ -642,7 +750,6 @@ class _EditOrderPageState extends State<EditOrderPage> {
     }
   }
 
-  // 個別の新規追加ファイルを別のファイルに変更する
   Future<void> _replaceNewAttachmentAt(int index, StateSetter setDialogState) async {
     try {
       final result = await FilePicker.platform.pickFiles(
@@ -668,7 +775,6 @@ class _EditOrderPageState extends State<EditOrderPage> {
     }
   }
 
-  // 複数ファイル追加（Ctrl押下・スマホ複数チェック対応、最大10個・1ファイル100MB上限）
   Future<void> _addMultipleAttachments(StateSetter setDialogState) async {
     final remaining = maxAttachmentCount - _totalAttachmentCount;
     if (remaining <= 0) {
@@ -776,7 +882,6 @@ class _EditOrderPageState extends State<EditOrderPage> {
                           style: TextStyle(fontSize: 13, color: Colors.black54),
                         ),
 
-                      // 既存添付ファイル一覧（1件ずつプレビュー・ダウンロード・変更・削除が可能）
                       ...List.generate(_existingAttachments.length, (index) {
                         final item = _existingAttachments[index];
                         return Container(
@@ -839,7 +944,6 @@ class _EditOrderPageState extends State<EditOrderPage> {
                         );
                       }),
 
-                      // 新規追加ファイル一覧（1件ずつ変更・削除が可能）
                       ...List.generate(_newSelectedFiles.length, (index) {
                         final file = _newSelectedFiles[index];
                         final sizeMb = (file.size / 1024 / 1024).toStringAsFixed(2);
@@ -940,45 +1044,107 @@ class _EditOrderPageState extends State<EditOrderPage> {
     );
   }
 
+  String _normalizeSiteName(String raw) {
+    return raw
+        .replaceAll(RegExp(r'[\r\n]+'), ' ')
+        .replaceAll('\u3000', ' ')
+        .replaceAll(RegExp(r'\s+'), ' ')
+        .trim();
+  }
+
   Future<void> _sendChatworkNotification({
     required String siteName,
     required String title,
     required String body,
   }) async {
+    final trimmedSiteName = siteName.trim();
+    if (trimmedSiteName.isEmpty) {
+      debugPrint('現場名が空のためChatwork通知をスキップしました');
+      return;
+    }
+
+    // 1. 現場マスタから chatwork_room_id を取得
+    String? chatworkRoomId;
+    final siteData = await supabase
+        .from('sites')
+        .select('name, chatwork_room_id, is_deleted')
+        .eq('name', trimmedSiteName)
+        .maybeSingle();
+
+    if (siteData != null) {
+      final rawRoomId = siteData['chatwork_room_id']?.toString().trim();
+      if (rawRoomId != null && rawRoomId.isNotEmpty) {
+        chatworkRoomId = rawRoomId;
+      }
+    }
+
+    if (chatworkRoomId == null) {
+      final normalizedTarget = _normalizeSiteName(trimmedSiteName);
+      final allSites = await supabase
+          .from('sites')
+          .select('name, chatwork_room_id, is_deleted')
+          .eq('is_deleted', false);
+      for (final row in allSites) {
+        final rowName = _normalizeSiteName(row['name']?.toString() ?? '');
+        if (rowName == normalizedTarget) {
+          final rawRoomId = row['chatwork_room_id']?.toString().trim();
+          if (rawRoomId != null && rawRoomId.isNotEmpty) {
+            chatworkRoomId = rawRoomId;
+          }
+          break;
+        }
+      }
+    }
+
+    // room_id が未設定・空欄の場合はエラーにせずスキップ
+    if (chatworkRoomId == null || chatworkRoomId.isEmpty) {
+      debugPrint('Chatwork roomID未設定のため送信をスキップしました（現場: $trimmedSiteName）');
+      return;
+    }
+
+    // 2. 現場名と現場責任者が合致する担当者を動的取得
     final targetSitesQuery = await supabase
         .from('manager_target_sites')
-        .select('manager_id, site_name')
-        .or('site_name.eq.$siteName,site_name.eq.全現場');
+        .select('manager_id, site_name');
 
-    List matchedManagers = [];
-    if (targetSitesQuery.isNotEmpty) {
-      final List<int> managerIds = targetSitesQuery
-          .map((row) => row['manager_id'] as int)
-          .toSet()
-          .toList();
-
-      if (managerIds.isNotEmpty) {
-        final managersRes = await supabase
-            .from('messaging_managers')
-            .select()
-            .inFilter('id', managerIds);
-        matchedManagers = List.from(managersRes);
+    final normalizedOrderSite = _normalizeSiteName(trimmedSiteName);
+    final Set<int> matchedManagerIds = {};
+    for (final row in targetSitesQuery) {
+      final rawTargetSite = row['site_name']?.toString() ?? '';
+      final normalizedTargetSite = _normalizeSiteName(rawTargetSite);
+      if (normalizedTargetSite == '全現場' || normalizedTargetSite == normalizedOrderSite) {
+        final mgrId = row['manager_id'];
+        if (mgrId is int) {
+          matchedManagerIds.add(mgrId);
+        } else if (mgrId != null) {
+          final parsed = int.tryParse(mgrId.toString());
+          if (parsed != null) matchedManagerIds.add(parsed);
+        }
       }
     }
 
-    String chatworkMentions = "";
-    for (var mgr in matchedManagers) {
-      final cwId = mgr['chatwork_id'];
-      final mgrName = mgr['manager_name'];
-      if (cwId != null && cwId.toString().trim().isNotEmpty) {
-        chatworkMentions += "[To:$cwId]発注担当者（$mgrName）\n";
+    List<Map<String, dynamic>> matchedManagers = [];
+    if (matchedManagerIds.isNotEmpty) {
+      final managersRes = await supabase
+          .from('messaging_managers')
+          .select()
+          .inFilter('id', matchedManagerIds.toList());
+      matchedManagers = List<Map<String, dynamic>>.from(managersRes);
+    }
+
+    // 合致する担当者かつ有効ID（空・末尾999以外）のみメンション付与
+    final StringBuffer mentionsBuffer = StringBuffer();
+    final Set<String> addedChatworkIds = {};
+    for (final mgr in matchedManagers) {
+      final cwId = mgr['chatwork_id']?.toString().trim() ?? '';
+      final mgrName = mgr['manager_name']?.toString().trim() ?? '';
+      if (_shouldMentionChatworkId(cwId) && !addedChatworkIds.contains(cwId)) {
+        addedChatworkIds.add(cwId);
+        mentionsBuffer.writeln('[To:$cwId]発注担当者（$mgrName）');
       }
     }
 
-    if (chatworkMentions.isEmpty) {
-      chatworkMentions = "[To:11546460]発注担当者（山本治）\n";
-    }
-
+    final String chatworkMentions = mentionsBuffer.toString();
     final String chatMessage =
         "$chatworkMentions"
         "[info][title]$title[/title]"
@@ -988,7 +1154,7 @@ class _EditOrderPageState extends State<EditOrderPage> {
     await supabase.functions.invoke(
       'send-chatwork',
       body: {
-        'roomId': '443889728',
+        'roomId': chatworkRoomId,
         'apiToken': 'c0138617300d4b0765177d802d7fdc1b',
         'message': chatMessage,
       },
@@ -1023,7 +1189,8 @@ class _EditOrderPageState extends State<EditOrderPage> {
       final String userAgent = _getUserAgent();
       final String nowUtcIso = DateTime.now().toUtc().toIso8601String();
 
-      final String? adminName = widget.isManager ? AdminSession().currentAdminName : null;
+      final String? adminName = _resolveAdminNameForSave();
+      final String displayInputUser = adminName ?? '未設定';
 
       await supabase.from('orders').update({
         'operation_type': 'DELETE',
@@ -1045,14 +1212,24 @@ class _EditOrderPageState extends State<EditOrderPage> {
             ? dueDate!.toString().substring(0, 10)
             : (originalOrder?['due'] ?? '未指定');
         final dueTimeType = _getTimeOptionText();
-        final dueTime = selectedTimeOptions.contains('時刻指定') ? _formatTimeString(timeTextController.text.trim()) : '';
+        final dueTime = selectedTimeOptions.contains('時刻指定')
+            ? _formatTimeString(timeTextController.text.trim())
+            : '';
+
+        final shippingBlock = _buildShippingNotificationBlock(
+          shippingCompany: selectedShippingCompany,
+          trackingUrl: _getSelectedTrackingUrl(),
+          trackingNumber: trackingNumberController.text,
+        );
 
         final String notificationBody =
             "現場：$siteName\n"
+            "入力者：$displayInputUser\n"
             "連番：$displaySeq\n"
             "品名：$itemName\n"
             "希望納期：$dueStr $dueTimeType $dueTime\n"
-            "最短希望：${isFast ? 'あり' : 'なし'}\n";
+            "最短希望：${isFast ? 'あり' : 'なし'}"
+            "$shippingBlock\n";
 
         await _sendChatworkNotification(
           siteName: siteName,
@@ -1150,6 +1327,9 @@ class _EditOrderPageState extends State<EditOrderPage> {
       final String userAgent = _getUserAgent();
       final String nowUtcIso = DateTime.now().toUtc().toIso8601String();
 
+      final String? adminName = _resolveAdminNameForSave();
+      final String displayInputUser = adminName ?? '未設定';
+
       final List<String> finalUrls = _existingAttachments.map((e) => e.url).toList();
       final List<String> finalNames = _existingAttachments.map((e) => e.name).toList();
 
@@ -1188,14 +1368,13 @@ class _EditOrderPageState extends State<EditOrderPage> {
           ? _formatTimeString(timeTextController.text.trim())
           : '';
 
-      final String? adminName = widget.isManager ? AdminSession().currentAdminName : null;
-
       final String? shippingCompanyToSave = widget.isManager
           ? selectedShippingCompany
           : (originalOrder?['shipping_company']?.toString());
       final String trackingNumberToSave = widget.isManager
           ? trackingNumberController.text.trim()
           : (originalOrder?['tracking_number']?.toString() ?? '');
+      final String? trackingUrlToSave = _getSelectedTrackingUrl();
 
       await supabase.from('orders').update({
         'date': orderDate?.toIso8601String().substring(0, 10),
@@ -1225,21 +1404,29 @@ class _EditOrderPageState extends State<EditOrderPage> {
       final itemName = itemController.text.trim();
       final dueStr = dueDate != null ? dueDate!.toString().substring(0, 10) : '未設定';
 
+      final String shippingBlock = _buildShippingNotificationBlock(
+        shippingCompany: shippingCompanyToSave,
+        trackingUrl: trackingUrlToSave,
+        trackingNumber: trackingNumberToSave,
+      );
+
       if (!widget.isManager) {
         final displaySeq = '$seq（編集）';
         final String attachmentNotice = finalNames.isEmpty
             ? ''
             : (finalNames.length == 1
-                ? '添付あり: ${finalNames.first}'
-                : '添付あり（${finalNames.length}件）:\n${finalNames.join('\n')}');
+                ? '\n添付あり: ${finalNames.first}'
+                : '\n添付あり（${finalNames.length}件）:\n${finalNames.join('\n')}');
 
         final String notificationBody =
             "現場：$siteName\n"
+            "入力者：$displayInputUser\n"
             "連番：$displaySeq\n"
             "品名：$itemName\n"
             "希望納期：$dueStr $dueTimeType $dueTime\n"
-            "最短希望：${isFast ? 'あり' : 'なし'}\n"
-            "$attachmentNotice";
+            "最短希望：${isFast ? 'あり' : 'なし'}"
+            "$shippingBlock"
+            "$attachmentNotice\n";
 
         await _sendChatworkNotification(
           siteName: siteName,
@@ -1249,20 +1436,13 @@ class _EditOrderPageState extends State<EditOrderPage> {
       }
 
       if (widget.isManager && initialStatus != 5 && currentStatus == 5) {
-        final String shippingInfo = (shippingCompanyToSave != null && shippingCompanyToSave.isNotEmpty)
-            ? "\n運送業者：$shippingCompanyToSave"
-            : "";
-        final String trackingInfo = trackingNumberToSave.isNotEmpty
-            ? "\n追跡番号：\n$trackingNumberToSave"
-            : "";
-
         final String shippedBody =
             "現場：$siteName\n"
+            "入力者：$displayInputUser\n"
             "連番：$seq\n"
             "品名：$itemName\n"
             "希望納期：$dueStr $dueTimeType $dueTime"
-            "$shippingInfo"
-            "$trackingInfo\n";
+            "$shippingBlock\n";
 
         await _sendChatworkNotification(
           siteName: siteName,
@@ -1313,6 +1493,10 @@ class _EditOrderPageState extends State<EditOrderPage> {
     final bool isMobile = _isMobileDevice(context);
     final displayNames = _allAttachmentDisplayNames;
     final bool hasAnyFile = displayNames.isNotEmpty;
+
+    // ★ 選択中の運送業者に紐づく追跡URL（未登録・空欄時は null）
+    final String? activeTrackingUrl = _getSelectedTrackingUrl();
+    final bool hasTrackingText = trackingNumberController.text.trim().isNotEmpty;
 
     return Scaffold(
       backgroundColor: const Color(0xFFE8F0FE),
@@ -1616,9 +1800,11 @@ class _EditOrderPageState extends State<EditOrderPage> {
                               ),
                               if (!widget.isManager) ...[
                                 const SizedBox(width: 8),
-                                const Text(
-                                  '※管理者のみ入力・変更可',
-                                  style: TextStyle(fontSize: 11, color: Colors.grey),
+                                const Flexible(
+                                  child: Text(
+                                    '※管理者のみ入力・変更可',
+                                    style: TextStyle(fontSize: 11, color: Colors.grey),
+                                  ),
                                 ),
                               ],
                             ],
@@ -1653,8 +1839,65 @@ class _EditOrderPageState extends State<EditOrderPage> {
                                 ? (val) => setState(() => selectedShippingCompany = val)
                                 : null,
                           ),
+
+                          // ★ 追跡URLがDBに登録されている場合のみ表示（クリックで外部ブラウザ起動）
+                          if (activeTrackingUrl != null) ...[
+                            const SizedBox(height: 12),
+                            const Text('追跡URL', style: TextStyle(fontSize: 12, color: Colors.black87)),
+                            const SizedBox(height: 4),
+                            InkWell(
+                              onTap: () => _openTrackingUrl(activeTrackingUrl),
+                              borderRadius: BorderRadius.circular(4),
+                              child: Container(
+                                width: double.infinity,
+                                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                                decoration: BoxDecoration(
+                                  color: Colors.blue.shade50,
+                                  border: Border.all(color: Colors.blue.shade200),
+                                  borderRadius: BorderRadius.circular(4),
+                                ),
+                                child: Row(
+                                  children: [
+                                    Expanded(
+                                      child: Text(
+                                        activeTrackingUrl,
+                                        style: const TextStyle(
+                                          fontSize: 13,
+                                          color: Color(0xFF1A73E8),
+                                          decoration: TextDecoration.underline,
+                                        ),
+                                      ),
+                                    ),
+                                    const SizedBox(width: 6),
+                                    const Icon(
+                                      Icons.open_in_new,
+                                      size: 16,
+                                      color: Color(0xFF1A73E8),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ),
+                          ],
+
                           const SizedBox(height: 12),
-                          const Text('追跡番号・備考', style: TextStyle(fontSize: 12, color: Colors.black87)),
+                          Row(
+                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                            children: [
+                              const Text('追跡番号・備考', style: TextStyle(fontSize: 12, color: Colors.black87)),
+                              if (hasTrackingText)
+                                TextButton.icon(
+                                  onPressed: _copyTrackingNumber,
+                                  icon: const Icon(Icons.copy, size: 15),
+                                  label: const Text('コピー', style: TextStyle(fontSize: 12)),
+                                  style: TextButton.styleFrom(
+                                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                                    minimumSize: Size.zero,
+                                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                                  ),
+                                ),
+                            ],
+                          ),
                           const SizedBox(height: 4),
                           TextField(
                             controller: trackingNumberController,
@@ -1674,7 +1917,6 @@ class _EditOrderPageState extends State<EditOrderPage> {
                     ),
                     const SizedBox(height: 16),
 
-                    // 添付ファイルカード（既存＋新規を個別にプレビュー・ダウンロード・変更可能）
                     Container(
                       padding: const EdgeInsets.all(12),
                       decoration: BoxDecoration(

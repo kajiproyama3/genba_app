@@ -35,8 +35,8 @@ class _AddRepairPageState extends State<AddRepairPage> {
   bool _isFast = false;
 
   bool _isExchange = false; // 交換
-  bool _isRepair = false;   // 現場修理
-  bool _isReturn = false;   // 返却
+  bool _isRepair = false; // 現場修理
+  bool _isReturn = false; // 返却
 
   late TextEditingController _itemController;
   late TextEditingController _placeController;
@@ -54,7 +54,7 @@ class _AddRepairPageState extends State<AddRepairPage> {
     _fetchNextSeq();
   }
 
-  // ★ 現場ごとの最新連番の取得（sitesテーブルの repair_seq を参照）
+  // 現場ごとの最新連番の取得（sitesテーブルの repair_seq を参照）
   Future<void> _fetchNextSeq() async {
     try {
       final res = await _supabase
@@ -86,10 +86,8 @@ class _AddRepairPageState extends State<AddRepairPage> {
     super.dispose();
   }
 
-  // ★ カレンダー選択処理（希望日未入力時の警告対応）
+  // カレンダー選択処理（希望日未入力時の警告対応）
   Future<void> _selectDate(BuildContext context, bool isContactDate) async {
-    final now = DateTime.now();
-
     final DateTime minDate = isContactDate
         ? DateTime(2020)
         : DateTime(_contactDate.year, _contactDate.month, _contactDate.day);
@@ -493,6 +491,122 @@ class _AddRepairPageState extends State<AddRepairPage> {
     );
   }
 
+  String _normalizeSiteName(String raw) {
+    return raw
+        .replaceAll(RegExp(r'[\r\n]+'), ' ')
+        .replaceAll('\u3000', ' ')
+        .replaceAll(RegExp(r'\s+'), ' ')
+        .trim();
+  }
+
+  Future<void> _sendRepairChatworkNotification({
+    required String title,
+    required String body,
+  }) async {
+    final trimmedSiteName = _siteName.trim();
+    if (trimmedSiteName.isEmpty) {
+      debugPrint('現場名が空のため故障/交換Chatwork通知をスキップしました');
+      return;
+    }
+
+    // 1. 現場マスタから chatwork_room_id を取得
+    String? chatworkRoomId;
+    final siteData = await _supabase
+        .from('sites')
+        .select('name, chatwork_room_id, is_deleted')
+        .eq('name', trimmedSiteName)
+        .maybeSingle();
+
+    if (siteData != null) {
+      final rawRoomId = siteData['chatwork_room_id']?.toString().trim();
+      if (rawRoomId != null && rawRoomId.isNotEmpty) {
+        chatworkRoomId = rawRoomId;
+      }
+    }
+
+    if (chatworkRoomId == null) {
+      final normalizedTarget = _normalizeSiteName(trimmedSiteName);
+      final allSites = await _supabase
+          .from('sites')
+          .select('name, chatwork_room_id, is_deleted')
+          .eq('is_deleted', false);
+      for (final row in allSites) {
+        final rowName = _normalizeSiteName(row['name']?.toString() ?? '');
+        if (rowName == normalizedTarget) {
+          final rawRoomId = row['chatwork_room_id']?.toString().trim();
+          if (rawRoomId != null && rawRoomId.isNotEmpty) {
+            chatworkRoomId = rawRoomId;
+          }
+          break;
+        }
+      }
+    }
+
+    // room_id が未設定・空欄の場合はエラーにせずスキップ
+    if (chatworkRoomId == null || chatworkRoomId.isEmpty) {
+      debugPrint('Chatwork roomID未設定のため故障/交換通知をスキップしました（現場: $trimmedSiteName）');
+      return;
+    }
+
+    // 2. 現場名と現場責任者が合致する担当者を動的取得
+    final targetSitesQuery = await _supabase
+        .from('manager_target_sites')
+        .select('manager_id, site_name');
+
+    final normalizedRepairSite = _normalizeSiteName(trimmedSiteName);
+    final Set<int> matchedManagerIds = {};
+    for (final row in targetSitesQuery) {
+      final rawTargetSite = row['site_name']?.toString() ?? '';
+      final normalizedTargetSite = _normalizeSiteName(rawTargetSite);
+      if (normalizedTargetSite == '全現場' || normalizedTargetSite == normalizedRepairSite) {
+        final mgrId = row['manager_id'];
+        if (mgrId is int) {
+          matchedManagerIds.add(mgrId);
+        } else if (mgrId != null) {
+          final parsed = int.tryParse(mgrId.toString());
+          if (parsed != null) matchedManagerIds.add(parsed);
+        }
+      }
+    }
+
+    List<Map<String, dynamic>> matchedManagers = [];
+    if (matchedManagerIds.isNotEmpty) {
+      final managersRes = await _supabase
+          .from('messaging_managers')
+          .select()
+          .inFilter('id', matchedManagerIds.toList());
+      matchedManagers = List<Map<String, dynamic>>.from(managersRes);
+    }
+
+    // 合致する担当者がいなければメンションなし
+    final StringBuffer mentionsBuffer = StringBuffer();
+    final Set<String> addedChatworkIds = {};
+    for (final mgr in matchedManagers) {
+      final cwId = mgr['chatwork_id']?.toString().trim() ?? '';
+      final mgrName = mgr['manager_name']?.toString().trim() ?? '';
+      if (cwId.isNotEmpty && !addedChatworkIds.contains(cwId)) {
+        addedChatworkIds.add(cwId);
+        mentionsBuffer.writeln('[To:$cwId]担当者（$mgrName）');
+      }
+    }
+
+    final String chatworkMentions = mentionsBuffer.toString();
+    final String chatMessage =
+        "$chatworkMentions"
+        "[info][title]$title[/title]"
+        "$body"
+        "[/info]";
+
+    await _supabase.functions.invoke(
+      'send-chatwork',
+      body: {
+        'roomId': chatworkRoomId,
+        'apiToken': 'c0138617300d4b0765177d802d7fdc1b',
+        'message': chatMessage,
+      },
+    );
+  }
+
   Future<void> _submitData() async {
     if (_preferredDate == null) {
       final confirmPreferredDate = await showDialog<bool>(
@@ -611,7 +725,7 @@ class _AddRepairPageState extends State<AddRepairPage> {
             .eq('name', _siteName);
       }
 
-      // --- Chatwork通知（最短希望の表記を「最短希望：あり/なし」に統一） ---
+      // Chatwork通知（最短希望の表記を「最短希望：あり/なし」に統一）
       final String fastNotice = _isFast ? '最短希望：あり' : '最短希望：なし';
       final List<String> types = [];
       if (_isExchange) types.add('交換');
@@ -619,75 +733,29 @@ class _AddRepairPageState extends State<AddRepairPage> {
       if (_isReturn) types.add('返却');
       final String typeText = types.isNotEmpty ? types.join(', ') : '未指定';
 
-      final targetSitesQuery = await _supabase
-          .from('manager_target_sites')
-          .select('manager_id, site_name')
-          .or('site_name.eq.$_siteName,site_name.eq.全現場');
-
-      List matchedManagers = [];
-      if (targetSitesQuery.isNotEmpty) {
-        final List<int> managerIds = targetSitesQuery
-            .map((row) => row['manager_id'] as int)
-            .toSet()
-            .toList();
-
-        if (managerIds.isNotEmpty) {
-          final managersRes = await _supabase
-              .from('messaging_managers')
-              .select()
-              .inFilter('id', managerIds);
-          matchedManagers = List.from(managersRes);
-        }
-      }
-
-      String chatworkMentions = "";
-      for (var mgr in matchedManagers) {
-        final cwId = mgr['chatwork_id'];
-        final mgrName = mgr['manager_name'];
-        if (cwId != null && cwId.toString().trim().isNotEmpty) {
-          chatworkMentions += "[To:$cwId]担当者（$mgrName）\n";
-        }
-      }
-
-      if (chatworkMentions.isEmpty) {
-        chatworkMentions = "[To:11546460]担当者（山本治）\n";
-      }
-
       final String attachmentNotice = uploadedNames.isEmpty
           ? ''
           : (uploadedNames.length == 1
-              ? '添付あり: ${uploadedNames.first}\n'
-              : '添付あり（${uploadedNames.length}件）:\n${uploadedNames.join('\n')}\n');
+              ? '\n添付あり: ${uploadedNames.first}'
+              : '\n添付あり（${uploadedNames.length}件）:\n${uploadedNames.join('\n')}');
 
-      final String chatMessage =
-          "$chatworkMentions"
-          "[info][title]故障／交換依頼通知[/title]"
+      final String notificationBody =
           "現場：$_siteName\n"
           "連番：${_nextSeq ?? ''}\n"
           "品名・症状：${_itemController.text.trim()}\n"
           "希望日：${_preferredDate != null ? dateFormat.format(_preferredDate!) : '未指定'}\n"
           "区分：$typeText\n"
-          "$fastNotice\n"
-          "$attachmentNotice"
-          "[/info]";
+          "$fastNotice"
+          "$attachmentNotice\n";
 
-      // ------------------------------------------------------------
-      // 【Chatwork ルームIDの切り替え設定】
-      // 本番用 RoomID : '443889728'
-      // テスト用 RoomID : '443486810' (山本様用)
-      // ------------------------------------------------------------
-      await _supabase.functions.invoke(
-        'send-chatwork',
-        body: {
-          'roomId': '443889728', // ★テスト時は '443486810'。本番稼働時は '443889728' に書き換え
-          'apiToken': 'c0138617300d4b0765177d802d7fdc1b',
-          'message': chatMessage,
-        },
+      await _sendRepairChatworkNotification(
+        title: '故障／交換依頼通知',
+        body: notificationBody,
       );
 
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('故障／交換依頼を登録しました')),
+          const SnackBar(content: Text("故障／交換依頼を登録し、Chatworkへ通知を送信しました")),
         );
         Navigator.pop(context, true);
       }

@@ -23,12 +23,14 @@ class _ExistingAttachmentItem {
 
 class EditRepairPage extends StatefulWidget {
   final Map<String, dynamic> repairData;
-  final bool isManager; // ★ 管理者画面（true）か利用者画面（false）かを判定するフラグ
+  final bool isManager;
+  final String? inputUserName;
 
   const EditRepairPage({
     super.key,
     required this.repairData,
-    this.isManager = true, // デフォルトは管理者画面
+    this.isManager = true,
+    this.inputUserName,
   });
 
   @override
@@ -48,9 +50,9 @@ class _EditRepairPageState extends State<EditRepairPage> {
   DateTime? _preferredDate;
   bool _isFast = false;
 
-  bool _isExchange = false; // 交換
-  bool _isRepair = false;   // 現場修理
-  bool _isReturn = false;   // 返却
+  bool _isExchange = false;
+  bool _isRepair = false;
+  bool _isReturn = false;
 
   int _selectedStatus = 1;
 
@@ -69,6 +71,31 @@ class _EditRepairPageState extends State<EditRepairPage> {
     _placeController = TextEditingController(text: widget.repairData['place'] ?? '');
 
     _checkAndDeleteGuard();
+  }
+
+  /// Chatworkメンション対象可否判定
+  /// 空文字・未登録、または末尾が '999' の場合はメンション対象外
+  bool _shouldMentionChatworkId(String cwId) {
+    final trimmed = cwId.trim();
+    if (trimmed.isEmpty) return false;
+    if (trimmed.endsWith('999')) return false;
+    return true;
+  }
+
+  String? _resolveAdminNameForSave() {
+    final passedInputUser =
+        (widget.inputUserName != null && widget.inputUserName!.trim().isNotEmpty)
+            ? widget.inputUserName!.trim()
+            : null;
+    if (passedInputUser != null) return passedInputUser;
+
+    if (widget.isManager) {
+      final sessionAdmin = AdminSession().currentAdminName?.trim();
+      if (sessionAdmin != null && sessionAdmin.isNotEmpty) {
+        return sessionAdmin;
+      }
+    }
+    return null;
   }
 
   bool _isMobileDevice(BuildContext context) {
@@ -617,7 +644,6 @@ class _EditRepairPageState extends State<EditRepairPage> {
                           style: TextStyle(fontSize: 13, color: Colors.black54),
                         ),
 
-                      // 既存添付ファイル一覧
                       ...List.generate(_existingAttachments.length, (index) {
                         final item = _existingAttachments[index];
                         return Container(
@@ -680,7 +706,6 @@ class _EditRepairPageState extends State<EditRepairPage> {
                         );
                       }),
 
-                      // 新規追加ファイル一覧
                       ...List.generate(_newSelectedFiles.length, (index) {
                         final file = _newSelectedFiles[index];
                         final sizeMb = (file.size / 1024 / 1024).toStringAsFixed(2);
@@ -781,44 +806,110 @@ class _EditRepairPageState extends State<EditRepairPage> {
     );
   }
 
-  // 対象現場に紐づく担当者（manager_target_sites / messaging_managers）から動的にメンションを組み立て
-  Future<String> _buildDynamicChatworkMentions() async {
+  String _normalizeSiteName(String raw) {
+    return raw
+        .replaceAll(RegExp(r'[\r\n]+'), ' ')
+        .replaceAll('\u3000', ' ')
+        .replaceAll(RegExp(r'\s+'), ' ')
+        .trim();
+  }
+
+  Future<void> _sendRepairChatworkNotification({
+    required String title,
+    required String body,
+  }) async {
+    final siteData = await _supabase
+        .from('sites')
+        .select('name, chatwork_room_id, is_deleted')
+        .eq('name', _siteName)
+        .maybeSingle();
+
+    String? chatworkRoomId;
+    if (siteData != null) {
+      final rawRoomId = siteData['chatwork_room_id']?.toString().trim();
+      if (rawRoomId != null && rawRoomId.isNotEmpty) {
+        chatworkRoomId = rawRoomId;
+      }
+    }
+
+    if (chatworkRoomId == null) {
+      final normalizedTarget = _normalizeSiteName(_siteName);
+      final allSites = await _supabase
+          .from('sites')
+          .select('name, chatwork_room_id, is_deleted')
+          .eq('is_deleted', false);
+      for (final row in allSites) {
+        final rowName = _normalizeSiteName(row['name']?.toString() ?? '');
+        if (rowName == normalizedTarget) {
+          final rawRoomId = row['chatwork_room_id']?.toString().trim();
+          if (rawRoomId != null && rawRoomId.isNotEmpty) {
+            chatworkRoomId = rawRoomId;
+          }
+          break;
+        }
+      }
+    }
+
+    if (chatworkRoomId == null || chatworkRoomId.isEmpty) {
+      debugPrint('Chatwork roomID未設定のため送信をスキップしました（現場: $_siteName）');
+      return;
+    }
+
     final targetSitesQuery = await _supabase
         .from('manager_target_sites')
-        .select('manager_id, site_name')
-        .or('site_name.eq.$_siteName,site_name.eq.全現場');
+        .select('manager_id, site_name');
 
-    List matchedManagers = [];
-    if (targetSitesQuery.isNotEmpty) {
-      final List<int> managerIds = targetSitesQuery
-          .map((row) => row['manager_id'] as int)
-          .toSet()
-          .toList();
-
-      if (managerIds.isNotEmpty) {
-        final managersRes = await _supabase
-            .from('messaging_managers')
-            .select()
-            .inFilter('id', managerIds);
-        matchedManagers = List.from(managersRes);
+    final normalizedRepairSite = _normalizeSiteName(_siteName);
+    final Set<int> matchedManagerIds = {};
+    for (final row in targetSitesQuery) {
+      final rawTargetSite = row['site_name']?.toString() ?? '';
+      final normalizedTargetSite = _normalizeSiteName(rawTargetSite);
+      if (normalizedTargetSite == '全現場' || normalizedTargetSite == normalizedRepairSite) {
+        final mgrId = row['manager_id'];
+        if (mgrId is int) {
+          matchedManagerIds.add(mgrId);
+        } else if (mgrId != null) {
+          final parsed = int.tryParse(mgrId.toString());
+          if (parsed != null) matchedManagerIds.add(parsed);
+        }
       }
     }
 
-    String chatworkMentions = "";
-    for (var mgr in matchedManagers) {
-      final cwId = mgr['chatwork_id'];
-      final mgrName = mgr['manager_name'];
-      if (cwId != null && cwId.toString().trim().isNotEmpty) {
-        chatworkMentions += "[To:$cwId]担当者（${mgrName ?? ''}）\n";
+    List<Map<String, dynamic>> matchedManagers = [];
+    if (matchedManagerIds.isNotEmpty) {
+      final managersRes = await _supabase
+          .from('messaging_managers')
+          .select()
+          .inFilter('id', matchedManagerIds.toList());
+      matchedManagers = List<Map<String, dynamic>>.from(managersRes);
+    }
+
+    final StringBuffer mentionsBuffer = StringBuffer();
+    final Set<String> addedChatworkIds = {};
+    for (final mgr in matchedManagers) {
+      final cwId = mgr['chatwork_id']?.toString().trim() ?? '';
+      final mgrName = mgr['manager_name']?.toString().trim() ?? '';
+      if (_shouldMentionChatworkId(cwId) && !addedChatworkIds.contains(cwId)) {
+        addedChatworkIds.add(cwId);
+        mentionsBuffer.writeln('[To:$cwId]担当者（$mgrName）');
       }
     }
 
-    // 該当者がいなかった場合のフォールバック
-    if (chatworkMentions.isEmpty) {
-      chatworkMentions = "[To:11546460]担当者（山本治）\n";
-    }
+    final String chatworkMentions = mentionsBuffer.toString();
+    final String chatMessage =
+        "$chatworkMentions"
+        "[info][title]$title[/title]"
+        "$body"
+        "[/info]";
 
-    return chatworkMentions;
+    await _supabase.functions.invoke(
+      'send-chatwork',
+      body: {
+        'roomId': chatworkRoomId,
+        'apiToken': 'c0138617300d4b0765177d802d7fdc1b',
+        'message': chatMessage,
+      },
+    );
   }
 
   Future<void> _saveChanges() async {
@@ -896,9 +987,8 @@ class _EditRepairPageState extends State<EditRepairPage> {
       final String? attachmentUrl = finalUrls.isNotEmpty ? finalUrls.join('\n') : null;
       final String? attachmentName = finalNames.isNotEmpty ? finalNames.join('\n') : null;
 
-      final String? targetAdminName = widget.isManager
-          ? AdminSession().currentAdminName
-          : widget.repairData['admin_name'];
+      final String? targetAdminName = _resolveAdminNameForSave();
+      final String displayInputUser = targetAdminName ?? '未設定';
 
       await _supabase.from('repairs').update({
         'contact_date': _contactDate != null ? dateFormat.format(_contactDate!) : null,
@@ -933,27 +1023,19 @@ class _EditRepairPageState extends State<EditRepairPage> {
                 ? '添付あり: ${finalNames.first}\n'
                 : '添付あり（${finalNames.length}件）:\n${finalNames.join('\n')}\n');
 
-        final String chatworkMentions = await _buildDynamicChatworkMentions();
-
-        final String chatMessage =
-            "$chatworkMentions"
-            "[info][title]故障／交換依頼編集通知[/title]"
+        final String body =
             "現場：$_siteName\n"
+            "入力者：$displayInputUser\n"
             "連番：${_siteSeq ?? ''} （編集）\n"
             "品名・症状：${_itemController.text.trim()}\n"
             "希望日：${_preferredDate != null ? dateFormat.format(_preferredDate!) : '未指定'}\n"
             "区分：$typeText\n"
             "$fastNotice\n"
-            "$attachmentNotice"
-            "[/info]";
+            "$attachmentNotice";
 
-        await _supabase.functions.invoke(
-          'send-chatwork',
-          body: {
-            'roomId': '443889728',
-            'apiToken': 'c0138617300d4b0765177d802d7fdc1b',
-            'message': chatMessage,
-          },
+        await _sendRepairChatworkNotification(
+          title: '故障／交換依頼編集通知',
+          body: body,
         );
       }
 
@@ -1003,9 +1085,8 @@ class _EditRepairPageState extends State<EditRepairPage> {
       final String ipAddress = await _getIpAddress();
       final String userAgent = _getUserAgent();
 
-      final String? targetAdminName = widget.isManager
-          ? AdminSession().currentAdminName
-          : null;
+      final String? targetAdminName = _resolveAdminNameForSave();
+      final String displayInputUser = targetAdminName ?? '未設定';
 
       await _supabase.from('repairs').update({
         'operation_type': 'DELETE',
@@ -1023,24 +1104,16 @@ class _EditRepairPageState extends State<EditRepairPage> {
         if (_isReturn) types.add('返却');
         final String typeText = types.isNotEmpty ? types.join(', ') : '未指定';
 
-        final String chatworkMentions = await _buildDynamicChatworkMentions();
-
-        final String chatMessage =
-            "$chatworkMentions"
-            "[info][title]故障／交換依頼キャンセル通知[/title]"
+        final String body =
             "現場：$_siteName\n"
+            "入力者：$displayInputUser\n"
             "連番：${_siteSeq ?? ''} （キャンセル）\n"
             "品名・症状：${_itemController.text.trim()}\n"
-            "区分：$typeText\n"
-            "[/info]";
+            "区分：$typeText\n";
 
-        await _supabase.functions.invoke(
-          'send-chatwork',
-          body: {
-            'roomId': '443889728',
-            'apiToken': 'c0138617300d4b0765177d802d7fdc1b',
-            'message': chatMessage,
-          },
+        await _sendRepairChatworkNotification(
+          title: '故障／交換依頼キャンセル通知',
+          body: body,
         );
       }
 
