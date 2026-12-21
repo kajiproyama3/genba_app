@@ -43,3 +43,9 @@ app.*.map.json
 /android/app/debug
 /android/app/profile
 /android/app/release
+
+# Supabase CLI temporary files
+supabase/.temp/
+
+# Supabase CLI temporary files
+supabase/.temp/
