@@ -14,17 +14,36 @@ class AdminTasksPage extends StatefulWidget {
 class _AdminTasksPageState extends State<AdminTasksPage> {
   final _supabase = Supabase.instance.client;
   final _siteController = TextEditingController();
-  final _siteRoomIdController = TextEditingController(); // ★ Chatwork roomID用
+  final _siteRoomIdController = TextEditingController();
   final _adminController = TextEditingController();
   final _pass1Controller = TextEditingController();
   final _pass2Controller = TextEditingController();
   final _managerNameController = TextEditingController();
   final _chatworkIdController = TextEditingController();
 
-  // ★ 運送業者マスタ用コントローラー
+  // ★ ⑤ メール転送相手先設定用コントローラー
+  final _mailVendorNameController = TextEditingController();
+  final _mailDomainController = TextEditingController();
+  final _mailRoomIdController = TextEditingController();
+
+  // ★ ⑥ 運送業者マスタ用コントローラー
   final _shippingCompanyNameController = TextEditingController();
   final _sortOrderController = TextEditingController();
-  final _trackingUrlController = TextEditingController(); // ★ 追跡URL用
+  final _trackingUrlController = TextEditingController();
+
+  // ★ ⑦ 通知設定用コントローラー・状態
+  final List<TextEditingController> _notifyTimeControllers = List.generate(
+    5,
+    (_) => TextEditingController(),
+  );
+  final _notifyRoomIdController = TextEditingController();
+  final _periodFromController = TextEditingController();
+  final _periodToController = TextEditingController();
+
+  int? _selectedMentionManagerId;
+  String? _selectedTargetStatus1;
+  String? _selectedTargetStatus2;
+  String? _selectedTargetStatus3;
 
   String? _selectedSiteId;
   List<Map<String, dynamic>> _siteList = [];
@@ -36,19 +55,25 @@ class _AdminTasksPageState extends State<AdminTasksPage> {
   String? _selectedManagerId;
   List<String> _selectedTargetSites = [];
 
-  // ★ 運送業者マスタ用リスト・選択ID
+  // ★ ⑤ メール転送相手先リスト・選択ID
+  String? _selectedMailWhitelistId;
+  List<Map<String, dynamic>> _mailWhitelistList = [];
+
+  // ★ ⑥ 運送業者マスタ用リスト・選択ID
   String? _selectedShippingCompanyId;
   List<Map<String, dynamic>> _shippingCompanyList = [];
 
   // ダウンロード用チェックボックスの状態
-  bool _chkOrderHistory = false;       // 発注履歴（送信履歴）
+  bool _chkOrderHistory = false;       // 受注履歴
   bool _chkReturnHistory = false;      // 返却履歴
   bool _chkRepairHistory = false;      // 故障/交換履歴
   bool _chkMessages = false;           // メッセージ
   bool _chkSites = false;              // 現場名
   bool _chkAdmins = false;             // 管理者
   bool _chkMessagingMatrix = false;    // 送信設定
-  bool _chkShippingCompanies = false;  // ★ 運送業者
+  bool _chkMailWhitelist = false;      // ★ メール転送
+  bool _chkShippingCompanies = false;  // 運送業者
+  bool _chkNotificationSettings = false; // ★ 通知設定
   bool _chkPasswords = false;          // パスワード
 
   bool _isLoading = false;
@@ -56,28 +81,42 @@ class _AdminTasksPageState extends State<AdminTasksPage> {
   @override
   void initState() {
     super.initState();
-    _fetchSites();
-    _fetchAdmins();
-    _fetchMessagingManagers();
-    _fetchShippingCompanies(); // ★ 追加
+    _initPageData();
+  }
+
+  Future<void> _initPageData() async {
+    await _fetchSites();
+    await _fetchAdmins();
+    await _fetchMessagingManagers();
+    await _fetchMailWhitelistDomains();
+    await _fetchShippingCompanies();
+    await _fetchNotificationSettings();
   }
 
   @override
   void dispose() {
     _siteController.dispose();
-    _siteRoomIdController.dispose(); // ★ 追加
+    _siteRoomIdController.dispose();
     _adminController.dispose();
     _pass1Controller.dispose();
     _pass2Controller.dispose();
     _managerNameController.dispose();
     _chatworkIdController.dispose();
-    _shippingCompanyNameController.dispose(); // ★ 追加
-    _sortOrderController.dispose(); // ★ 追加
-    _trackingUrlController.dispose(); // ★ 追加
+    _mailVendorNameController.dispose();
+    _mailDomainController.dispose();
+    _mailRoomIdController.dispose();
+    _shippingCompanyNameController.dispose();
+    _sortOrderController.dispose();
+    _trackingUrlController.dispose();
+    for (final c in _notifyTimeControllers) {
+      c.dispose();
+    }
+    _notifyRoomIdController.dispose();
+    _periodFromController.dispose();
+    _periodToController.dispose();
     super.dispose();
   }
 
-  // ★ 全角数字（０〜９）を半角数字（0〜9）に変換する関数
   String _toHalfWidthDigits(String input) {
     const fullWidth = '０１２３４５６７８９';
     const halfWidth = '0123456789';
@@ -90,16 +129,417 @@ class _AdminTasksPageState extends State<AdminTasksPage> {
     return buffer.toString();
   }
 
-  // ★ roomID 入力値の正規化（空文字や空白のみの場合は null を返す）
   String? _normalizeRoomId(String raw) {
     final trimmed = _toHalfWidthDigits(raw).trim();
     return trimmed.isEmpty ? null : trimmed;
   }
 
-  // ★ 追跡URL 入力値の正規化（空文字や空白のみの場合は null を返す）
+  // ★ ドメイン正規化（先頭の@や空白を除去して小文字化）
+  String _normalizeDomain(String raw) {
+    return raw
+        .trim()
+        .toLowerCase()
+        .replaceAll(RegExp(r'^@+'), '')
+        .replaceAll(RegExp(r'\s+'), '');
+  }
+
+  // ★ メッセージ出力用：email の source_id（Message-ID）から @ 以下のドメインだけを取り出す
+  String _formatMessageSourceIdForExcel(Map<String, dynamic> row) {
+    final rawId = row['source_id']?.toString().trim() ?? '';
+    if (rawId.isEmpty) return '';
+
+    final sourceType = row['source_type']?.toString().trim().toLowerCase() ?? '';
+    if (sourceType == 'email') {
+      final cleaned = rawId.replaceAll('<', '').replaceAll('>', '').trim();
+      final atIndex = cleaned.lastIndexOf('@');
+      if (atIndex >= 0 && atIndex < cleaned.length - 1) {
+        return cleaned.substring(atIndex + 1).trim();
+      }
+      return cleaned;
+    }
+    return rawId;
+  }
+
   String? _normalizeTrackingUrl(String raw) {
     final trimmed = raw.trim();
     return trimmed.isEmpty ? null : trimmed;
+  }
+
+  String? _normalizeNotifyTime(String raw) {
+    final normalized = _toHalfWidthDigits(raw)
+        .replaceAll('：', ':')
+        .trim();
+    if (normalized.isEmpty) return null;
+
+    int? hour;
+    int? minute;
+
+    final colonMatch = RegExp(r'^(\d{1,2}):(\d{1,2})$').firstMatch(normalized);
+    if (colonMatch != null) {
+      hour = int.tryParse(colonMatch.group(1)!);
+      minute = int.tryParse(colonMatch.group(2)!);
+    } else if (RegExp(r'^\d{3,4}$').hasMatch(normalized)) {
+      final digits = normalized;
+      final splitIndex = digits.length == 3 ? 1 : 2;
+      hour = int.tryParse(digits.substring(0, splitIndex));
+      minute = int.tryParse(digits.substring(splitIndex));
+    }
+
+    if (hour == null || minute == null) return null;
+    if (hour < 0 || hour > 23 || minute < 0 || minute > 59) return null;
+
+    final hh = hour.toString().padLeft(2, '0');
+    final mm = minute.toString().padLeft(2, '0');
+    return '$hh:$mm';
+  }
+
+  String? _normalizeAndValidatePeriodDate(String raw) {
+    final normalized = _toHalfWidthDigits(raw)
+        .replaceAll('－', '-')
+        .replaceAll('ー', '-')
+        .replaceAll('−', '-')
+        .replaceAll('／', '/')
+        .trim();
+
+    if (normalized.isEmpty) return null;
+
+    if (!RegExp(r'^[0-9/-]+$').hasMatch(normalized)) {
+      return null;
+    }
+
+    int? year;
+    int? month;
+    int? day;
+
+    if (RegExp(r'^\d{8}$').hasMatch(normalized)) {
+      year = int.tryParse(normalized.substring(0, 4));
+      month = int.tryParse(normalized.substring(4, 6));
+      day = int.tryParse(normalized.substring(6, 8));
+    } else {
+      final sepMatch = RegExp(r'^(\d{4})[/-](\d{1,2})[/-](\d{1,2})$').firstMatch(normalized);
+      if (sepMatch == null) return null;
+      year = int.tryParse(sepMatch.group(1)!);
+      month = int.tryParse(sepMatch.group(2)!);
+      day = int.tryParse(sepMatch.group(3)!);
+    }
+
+    if (year == null || month == null || day == null) return null;
+    if (year < 2026 || year > 2030) return null;
+    if (month < 1 || month > 12) return null;
+    if (day < 1 || day > 31) return null;
+
+    final yyyy = year.toString().padLeft(4, '0');
+    final mm = month.toString().padLeft(2, '0');
+    final dd = day.toString().padLeft(2, '0');
+    return '$yyyy-$mm-$dd';
+  }
+
+  String _formatLoadedPeriodText(dynamic raw) {
+    if (raw == null) return '';
+    final str = raw.toString().trim();
+    if (str.isEmpty) return '';
+    return _normalizeAndValidatePeriodDate(str) ?? str.replaceAll('/', '-');
+  }
+
+  int? _parseIntNullable(dynamic val) {
+    if (val == null) return null;
+    if (val is int) return val;
+    return int.tryParse(val.toString());
+  }
+
+  // ==========================================
+  // ★ ⑤ メール転送相手先設定（mail_whitelist_domains）
+  // ==========================================
+  Future<void> _fetchMailWhitelistDomains({bool clearInputs = true}) async {
+    try {
+      final response = await _supabase
+          .from('mail_whitelist_domains')
+          .select()
+          .order('id', ascending: true);
+      setState(() {
+        _mailWhitelistList = List<Map<String, dynamic>>.from(response);
+        _selectedMailWhitelistId = null;
+        if (clearInputs) {
+          _mailVendorNameController.clear();
+          _mailDomainController.clear();
+          _mailRoomIdController.clear();
+        }
+      });
+    } catch (e) {
+      _showSnackBar('メール転送相手先の取得に失敗しました: $e');
+    }
+  }
+
+  Future<void> _addMailWhitelistDomain() async {
+    final vendorName = _mailVendorNameController.text.trim();
+    final domain = _normalizeDomain(_mailDomainController.text);
+    final roomId = _normalizeRoomId(_mailRoomIdController.text);
+
+    if (vendorName.isEmpty) {
+      _showSnackBar('会社名を入力してください');
+      return;
+    }
+    if (domain.isEmpty) {
+      _showSnackBar('ドメイン（@を除く）を入力してください');
+      return;
+    }
+    if (roomId == null) {
+      _showSnackBar('Chatwork roomID（必須）を入力してください');
+      return;
+    }
+
+    final isDuplicate = _mailWhitelistList.any(
+      (e) => _normalizeDomain(e['domain']?.toString() ?? '') == domain,
+    );
+    if (isDuplicate) {
+      _showSnackBar('そのドメイン「$domain」は既に登録されています（変更はプルダウン選択後に「更新」を押してください）');
+      return;
+    }
+
+    setState(() => _isLoading = true);
+    try {
+      await _supabase.from('mail_whitelist_domains').insert({
+        'vendor_name': vendorName,
+        'domain': domain,
+        'chatwork_room_id': roomId,
+        'is_active': true,
+      });
+      _showSnackBar('メール転送相手先「$vendorName」（$domain）を追加しました');
+      await _fetchMailWhitelistDomains(clearInputs: true);
+    } catch (e) {
+      _showSnackBar('追加に失敗しました: $e');
+    } finally {
+      if (mounted) setState(() => _isLoading = false);
+    }
+  }
+
+  Future<void> _updateMailWhitelistDomain() async {
+    if (_selectedMailWhitelistId == null) {
+      _showSnackBar('更新する相手先をプルダウンから選択してください');
+      return;
+    }
+
+    final vendorName = _mailVendorNameController.text.trim();
+    final domain = _normalizeDomain(_mailDomainController.text);
+    final roomId = _normalizeRoomId(_mailRoomIdController.text);
+
+    if (vendorName.isEmpty) {
+      _showSnackBar('会社名を入力してください');
+      return;
+    }
+    if (domain.isEmpty) {
+      _showSnackBar('ドメイン（@を除く）を入力してください');
+      return;
+    }
+    if (roomId == null) {
+      _showSnackBar('Chatwork roomID（必須）を入力してください');
+      return;
+    }
+
+    final isDuplicateOther = _mailWhitelistList.any((e) {
+      if (e['id'].toString() == _selectedMailWhitelistId) return false;
+      return _normalizeDomain(e['domain']?.toString() ?? '') == domain;
+    });
+    if (isDuplicateOther) {
+      _showSnackBar('そのドメイン「$domain」は既に他の行で登録されています');
+      return;
+    }
+
+    final confirm = await _showDialog(
+      '更新確認',
+      'メール転送相手先「$vendorName」を更新してもよろしいですか？\nドメイン: $domain\nChatwork roomID: $roomId',
+    );
+    if (confirm != true) return;
+
+    setState(() => _isLoading = true);
+    try {
+      await _supabase.from('mail_whitelist_domains').update({
+        'vendor_name': vendorName,
+        'domain': domain,
+        'chatwork_room_id': roomId,
+      }).eq('id', _selectedMailWhitelistId!);
+      _showSnackBar('メール転送相手先「$vendorName」を更新しました');
+      await _fetchMailWhitelistDomains(clearInputs: true);
+    } catch (e) {
+      _showSnackBar('更新に失敗しました: $e');
+    } finally {
+      if (mounted) setState(() => _isLoading = false);
+    }
+  }
+
+  Future<void> _deleteMailWhitelistDomain() async {
+    if (_selectedMailWhitelistId == null) {
+      _showSnackBar('削除する相手先をプルダウンから選択してください');
+      return;
+    }
+
+    final item = _mailWhitelistList.firstWhere(
+      (e) => e['id'].toString() == _selectedMailWhitelistId,
+      orElse: () => {},
+    );
+    if (item.isEmpty) return;
+
+    final confirm = await _showDialog(
+      '削除確認',
+      'メール転送相手先「${item['vendor_name']}（${item['domain']}）」を削除してもよろしいですか？',
+    );
+    if (confirm != true) return;
+
+    setState(() => _isLoading = true);
+    try {
+      await _supabase
+          .from('mail_whitelist_domains')
+          .delete()
+          .eq('id', _selectedMailWhitelistId!);
+      _showSnackBar('メール転送相手先を削除しました');
+      await _fetchMailWhitelistDomains(clearInputs: true);
+    } catch (e) {
+      _showSnackBar('削除に失敗しました: $e');
+    } finally {
+      if (mounted) setState(() => _isLoading = false);
+    }
+  }
+
+  // ==========================================
+  // ★ ⑦ 通知設定の取得・保存
+  // ==========================================
+  Future<void> _fetchNotificationSettings() async {
+    try {
+      final row = await _supabase
+          .from('notification_settings')
+          .select()
+          .eq('id', 1)
+          .maybeSingle();
+
+      if (!mounted) return;
+
+      if (row == null) {
+        setState(() {
+          for (final c in _notifyTimeControllers) {
+            c.clear();
+          }
+          _notifyRoomIdController.clear();
+          _selectedMentionManagerId = null;
+          _selectedTargetStatus1 = '確認中';
+          _selectedTargetStatus2 = null;
+          _selectedTargetStatus3 = null;
+          _periodFromController.clear();
+          _periodToController.clear();
+        });
+        return;
+      }
+
+      final int? rawMgrId = _parseIntNullable(row['mention_manager_id']);
+      final bool existsInManagers = rawMgrId != null &&
+          _messagingManagerList.any((m) => _parseIntNullable(m['id']) == rawMgrId);
+
+      setState(() {
+        for (int i = 0; i < 5; i++) {
+          final key = 'notify_time_${i + 1}';
+          final rawVal = row[key]?.toString().trim() ?? '';
+          _notifyTimeControllers[i].text =
+              rawVal.length >= 5 && RegExp(r'^\d{2}:\d{2}').hasMatch(rawVal)
+                  ? rawVal.substring(0, 5)
+                  : rawVal;
+        }
+        _notifyRoomIdController.text = row['chatwork_room_id']?.toString() ?? '';
+        _selectedMentionManagerId = existsInManagers ? rawMgrId : null;
+        _selectedTargetStatus1 = row['target_status_1']?.toString().trim().isNotEmpty == true
+            ? row['target_status_1'].toString().trim()
+            : null;
+        _selectedTargetStatus2 = row['target_status_2']?.toString().trim().isNotEmpty == true
+            ? row['target_status_2'].toString().trim()
+            : null;
+        _selectedTargetStatus3 = row['target_status_3']?.toString().trim().isNotEmpty == true
+            ? row['target_status_3'].toString().trim()
+            : null;
+        _periodFromController.text = _formatLoadedPeriodText(row['period_from']);
+        _periodToController.text = _formatLoadedPeriodText(row['period_to']);
+      });
+    } catch (e) {
+      _showSnackBar('通知設定の取得に失敗しました: $e');
+    }
+  }
+
+  Future<void> _saveNotificationSettings() async {
+    final List<String?> normalizedTimes = [];
+    for (int i = 0; i < 5; i++) {
+      final raw = _notifyTimeControllers[i].text.trim();
+      if (raw.isEmpty) {
+        normalizedTimes.add(null);
+      } else {
+        final formatted = _normalizeNotifyTime(raw);
+        if (formatted == null) {
+          _showSnackBar('通知時刻 ${i + 1}）は「08:00」のような時分形式で入力してください');
+          return;
+        }
+        normalizedTimes.add(formatted);
+      }
+    }
+
+    final rawFrom = _periodFromController.text.trim();
+    final rawTo = _periodToController.text.trim();
+
+    String? validatedFrom;
+    String? validatedTo;
+
+    if (rawFrom.isNotEmpty) {
+      validatedFrom = _normalizeAndValidatePeriodDate(rawFrom);
+      if (validatedFrom == null) {
+        _showSnackBar('対象期間（開始日）は 2026-01-01 ～ 2030-12-31 の年月日で入力してください');
+        return;
+      }
+    }
+
+    if (rawTo.isNotEmpty) {
+      validatedTo = _normalizeAndValidatePeriodDate(rawTo);
+      if (validatedTo == null) {
+        _showSnackBar('対象期間（終了日）は 2026-01-01 ～ 2030-12-31 の年月日で入力してください');
+        return;
+      }
+    }
+
+    if (validatedFrom != null && validatedTo == null) {
+      validatedTo = '2030-12-31';
+    } else if (validatedFrom == null && validatedTo != null) {
+      validatedFrom = '2026-01-01';
+    }
+
+    if (validatedFrom != null &&
+        validatedTo != null &&
+        validatedFrom.compareTo(validatedTo) > 0) {
+      _showSnackBar('対象期間は開始日 ≦ 終了日となるように入力してください');
+      return;
+    }
+
+    final roomId = _normalizeRoomId(_notifyRoomIdController.text);
+
+    setState(() => _isLoading = true);
+    try {
+      await _supabase.from('notification_settings').upsert({
+        'id': 1,
+        'notify_time_1': normalizedTimes[0],
+        'notify_time_2': normalizedTimes[1],
+        'notify_time_3': normalizedTimes[2],
+        'notify_time_4': normalizedTimes[3],
+        'notify_time_5': normalizedTimes[4],
+        'chatwork_room_id': roomId,
+        'mention_manager_id': _selectedMentionManagerId,
+        'target_status_1': _selectedTargetStatus1,
+        'target_status_2': _selectedTargetStatus2,
+        'target_status_3': _selectedTargetStatus3,
+        'period_from': validatedFrom,
+        'period_to': validatedTo,
+        'updated_at': DateTime.now().toUtc().toIso8601String(),
+      });
+
+      _showSnackBar('通知設定を保存しました');
+      await _fetchNotificationSettings();
+    } catch (e) {
+      _showSnackBar('通知設定の保存に失敗しました: $e');
+    } finally {
+      if (mounted) setState(() => _isLoading = false);
+    }
   }
 
   Future<void> _fetchSites({bool clearInputs = true}) async {
@@ -174,7 +614,6 @@ class _AdminTasksPageState extends State<AdminTasksPage> {
     }
   }
 
-  // ★ 選択中現場の現場名・Chatwork roomID 更新
   Future<void> _updateSite() async {
     if (_selectedSiteId == null) {
       _showSnackBar('更新する現場をプルダウンから選択してください');
@@ -355,18 +794,20 @@ class _AdminTasksPageState extends State<AdminTasksPage> {
         _managerNameController.clear();
         _chatworkIdController.clear();
         _selectedTargetSites = [];
+        if (_selectedMentionManagerId != null &&
+            !_messagingManagerList.any((m) => _parseIntNullable(m['id']) == _selectedMentionManagerId)) {
+          _selectedMentionManagerId = null;
+        }
       });
     } catch (e) {
       _showSnackBar('メッセージ送信設定の取得に失敗しました: $e');
     }
   }
 
-  // ★ 空白（全角・半角）を除外した正規化用文字列取得関数
   String _normalizeName(String name) {
     return name.replaceAll(RegExp(r'\s+'), '');
   }
 
-  // 「追加」ボタン処理（新規作成）
   Future<void> _addMessagingManager() async {
     final rawName = _managerNameController.text.trim();
     final chatworkId = _chatworkIdController.text.trim();
@@ -375,7 +816,6 @@ class _AdminTasksPageState extends State<AdminTasksPage> {
       return;
     }
 
-    // ★ 必須チェック：ChatworkアカウントID
     if (chatworkId.isEmpty) {
       await showDialog(
         context: context,
@@ -390,7 +830,6 @@ class _AdminTasksPageState extends State<AdminTasksPage> {
       return;
     }
 
-    // ★ スペース（全角・半角）の有無に関わらず重複チェック
     final normalizedInput = _normalizeName(rawName);
     final isDuplicate = _messagingManagerList.any((mgr) {
       final existingNormalized = _normalizeName(mgr['manager_name'] ?? '');
@@ -451,7 +890,8 @@ class _AdminTasksPageState extends State<AdminTasksPage> {
       }
 
       _showSnackBar('現場責任者「$rawName」を追加しました');
-      _fetchMessagingManagers();
+      await _fetchMessagingManagers();
+      await _fetchNotificationSettings();
     } catch (e) {
       _showSnackBar('追加に失敗しました: $e');
     } finally {
@@ -459,7 +899,6 @@ class _AdminTasksPageState extends State<AdminTasksPage> {
     }
   }
 
-  // 「更新」ボタン処理（既存更新）
   Future<void> _updateMessagingManager() async {
     if (_selectedManagerId == null) {
       _showSnackBar('更新する現場責任者をプルダウンから選択してください');
@@ -487,7 +926,6 @@ class _AdminTasksPageState extends State<AdminTasksPage> {
       return;
     }
 
-    // 他のデータとの名前に重複がないかチェック
     final normalizedInput = _normalizeName(rawName);
     final isDuplicateOther = _messagingManagerList.any((mgr) {
       if (mgr['id'].toString() == _selectedManagerId) return false;
@@ -551,7 +989,8 @@ class _AdminTasksPageState extends State<AdminTasksPage> {
       }
 
       _showSnackBar('現場責任者「$rawName」を更新しました');
-      _fetchMessagingManagers();
+      await _fetchMessagingManagers();
+      await _fetchNotificationSettings();
     } catch (e) {
       _showSnackBar('更新に失敗しました: $e');
     } finally {
@@ -559,7 +998,6 @@ class _AdminTasksPageState extends State<AdminTasksPage> {
     }
   }
 
-  // 「削除」ボタン処理
   Future<void> _deleteMessagingManager() async {
     if (_selectedManagerId == null) {
       _showSnackBar('削除する現場責任者をプルダウンから選択してください');
@@ -573,7 +1011,8 @@ class _AdminTasksPageState extends State<AdminTasksPage> {
     try {
       await _supabase.from('messaging_managers').delete().eq('id', _selectedManagerId!);
       _showSnackBar('削除しました');
-      _fetchMessagingManagers();
+      await _fetchMessagingManagers();
+      await _fetchNotificationSettings();
     } catch (e) {
       _showSnackBar('削除に失敗しました: $e');
     } finally {
@@ -582,7 +1021,7 @@ class _AdminTasksPageState extends State<AdminTasksPage> {
   }
 
   // ==========================================
-  // ★ ⑤ 運送業者マスタ管理（取得・追加・更新・削除）
+  // ★ ⑥ 運送業者マスタ管理
   // ==========================================
   Future<void> _fetchShippingCompanies() async {
     try {
@@ -613,7 +1052,6 @@ class _AdminTasksPageState extends State<AdminTasksPage> {
       return;
     }
 
-    // 重複チェック
     final isDuplicate = _shippingCompanyList
         .any((c) => _normalizeName(c['name'] ?? '') == _normalizeName(name));
     if (isDuplicate) {
@@ -621,7 +1059,6 @@ class _AdminTasksPageState extends State<AdminTasksPage> {
       return;
     }
 
-    // ★ 表示順は必須・数字（半角／全角）チェック（空欄・英字・記号などはエラー）
     final normalizedOrder = _toHalfWidthDigits(rawSortOrder);
     if (normalizedOrder.isEmpty || !RegExp(r'^\d+$').hasMatch(normalizedOrder)) {
       _showSnackBar('表示順は数字（半角・全角）で入力してください');
@@ -660,7 +1097,6 @@ class _AdminTasksPageState extends State<AdminTasksPage> {
       return;
     }
 
-    // ★ 表示順は必須・数字（半角／全角）チェック（空欄・英字・記号などはエラー）
     final normalizedOrder = _toHalfWidthDigits(rawSortOrder);
     if (normalizedOrder.isEmpty || !RegExp(r'^\d+$').hasMatch(normalizedOrder)) {
       _showSnackBar('表示順は数字（半角・全角）で入力してください');
@@ -786,6 +1222,16 @@ class _AdminTasksPageState extends State<AdminTasksPage> {
     }
   }
 
+  bool _hasDueTimeType(dynamic rawVal, String target) {
+    if (rawVal == null) return false;
+    final tokens = rawVal
+        .toString()
+        .split(RegExp(r'[,、\s]+'))
+        .map((e) => e.trim())
+        .where((e) => e.isNotEmpty);
+    return tokens.contains(target);
+  }
+
   Future<void> _exportToExcel() async {
     if (!_chkOrderHistory &&
         !_chkReturnHistory &&
@@ -794,7 +1240,9 @@ class _AdminTasksPageState extends State<AdminTasksPage> {
         !_chkSites &&
         !_chkAdmins &&
         !_chkMessagingMatrix &&
+        !_chkMailWhitelist &&
         !_chkShippingCompanies &&
+        !_chkNotificationSettings &&
         !_chkPasswords) {
       _showSnackBar('ダウンロードするデータ項目を選択してください');
       return;
@@ -834,7 +1282,9 @@ class _AdminTasksPageState extends State<AdminTasksPage> {
             'due_time_type': '希望時間帯',
             'due_time': '希望時刻',
             'fast': '最短希望',
-            'item': '品名',
+            'item': '販売品名',
+            'lease_item': 'リース品名',
+            'is_unsure_sale': 'レンタル悩み中',
             'pickup': '取りに行く',
             'delivery': '配達',
             'place': '場所',
@@ -851,7 +1301,7 @@ class _AdminTasksPageState extends State<AdminTasksPage> {
           },
           dateFields: ['date', 'due'],
           dateTimeFields: ['action_at', 'updated_at'],
-          checkFields: ['fast', 'pickup'],
+          checkFields: ['fast', 'is_unsure_sale', 'pickup'],
           customTextTransform: {
             'action_type': (val) {
               if (val == 'INSERT') return '新規';
@@ -870,11 +1320,21 @@ class _AdminTasksPageState extends State<AdminTasksPage> {
       }
 
       if (_chkReturnHistory) {
-        final data = await _supabase.from('returns_history').select();
+        final rawData = await _supabase.from('returns_history').select();
+        final formattedData = List<Map<String, dynamic>>.from(rawData).map((row) {
+          final dueType = row['due_time_type'];
+          return {
+            ...row,
+            '_due_am': _hasDueTimeType(dueType, '午前'),
+            '_due_pm': _hasDueTimeType(dueType, '午後'),
+            '_due_specified': _hasDueTimeType(dueType, '時刻指定'),
+          };
+        }).toList();
+
         _addFormattedSheet(
           excel: excel,
           sheetName: '返却履歴',
-          data: List<Map<String, dynamic>>.from(data),
+          data: formattedData,
           columnMap: {
             'history_id': 'No',
             'action_type': '種別',
@@ -883,7 +1343,9 @@ class _AdminTasksPageState extends State<AdminTasksPage> {
             'site_seq': '連番',
             'contact_date': '連絡日',
             'end_date': '返却希望日',
-            'due_time_type': '希望時間帯',
+            '_due_am': '午前',
+            '_due_pm': '午後',
+            '_due_specified': '時刻指定',
             'specified_time': '希望時刻',
             'fast': '最短希望',
             'item': '品名',
@@ -903,7 +1365,16 @@ class _AdminTasksPageState extends State<AdminTasksPage> {
           },
           dateFields: ['contact_date', 'end_date'],
           dateTimeFields: ['history_created_at', 'updated_at'],
-          checkFields: ['fast', 'site_pickup', 'direct_return', 'hamacho', 'taisho'],
+          checkFields: [
+            '_due_am',
+            '_due_pm',
+            '_due_specified',
+            'fast',
+            'site_pickup',
+            'direct_return',
+            'hamacho',
+            'taisho',
+          ],
           customTextTransform: {
             'action_type': (val) {
               if (val == 'INSERT') return '新規';
@@ -958,12 +1429,20 @@ class _AdminTasksPageState extends State<AdminTasksPage> {
         );
       }
 
+      // ★ ① メッセージシート（項目追加＋email時は@以下のドメインのみ出力）
       if (_chkMessages) {
-        final data = await _supabase.from('messages').select();
+        final rawData = await _supabase.from('messages').select();
+        final formattedData = List<Map<String, dynamic>>.from(rawData).map((row) {
+          return {
+            ...row,
+            '_formatted_source_id': _formatMessageSourceIdForExcel(row),
+          };
+        }).toList();
+
         _addFormattedSheet(
           excel: excel,
           sheetName: 'メッセージ',
-          data: List<Map<String, dynamic>>.from(data),
+          data: formattedData,
           columnMap: {
             'id': 'No',
             'date': '登録日',
@@ -971,6 +1450,10 @@ class _AdminTasksPageState extends State<AdminTasksPage> {
             'input_site': '入力現場',
             'content': 'メッセージ',
             'admin_name': '入力者',
+            'source_type': '元情報',
+            'source_seq': '元連番',
+            '_formatted_source_id': 'email情報',
+            'attachment_name': '添付',
             'created_at': '作成日時',
           },
           dateFields: ['date'],
@@ -990,6 +1473,7 @@ class _AdminTasksPageState extends State<AdminTasksPage> {
             'chatwork_room_id': 'ChatworkルームID',
             'site_seq': '発注連番',
             'return_seq': '返却連番',
+            'repair_seq': '故障/交換連番',
             'is_deleted': 'フラグ',
             'created_at': '作成日時',
           },
@@ -1023,7 +1507,29 @@ class _AdminTasksPageState extends State<AdminTasksPage> {
         await _addMessagingMatrixSheet(excel);
       }
 
-      // ★ 運送業者マスタのExcelシート出力
+      // ★ ③ メール転送シートの追加
+      if (_chkMailWhitelist) {
+        final data = await _supabase
+            .from('mail_whitelist_domains')
+            .select()
+            .order('id', ascending: true);
+        _addFormattedSheet(
+          excel: excel,
+          sheetName: 'メール転送',
+          data: List<Map<String, dynamic>>.from(data),
+          columnMap: {
+            'id': 'No',
+            'vendor_name': '相手先名',
+            'domain': 'ドメイン',
+            'chatwork_room_id': 'ChatworkルームID',
+            'is_active': 'フラグ',
+            'created_at': '作成日時',
+          },
+          dateTimeFields: ['created_at'],
+          checkFields: ['is_active'],
+        );
+      }
+
       if (_chkShippingCompanies) {
         final data = await _supabase
             .from('shipping_companies')
@@ -1041,6 +1547,37 @@ class _AdminTasksPageState extends State<AdminTasksPage> {
             'created_at': '作成日時',
           },
           dateTimeFields: ['created_at'],
+        );
+      }
+
+      // ★ ② 通知設定シートの追加
+      if (_chkNotificationSettings) {
+        final data = await _supabase
+            .from('notification_settings')
+            .select()
+            .order('id', ascending: true);
+        _addFormattedSheet(
+          excel: excel,
+          sheetName: '通知設定',
+          data: List<Map<String, dynamic>>.from(data),
+          columnMap: {
+            'id': 'No',
+            'notify_time_1': '通知時刻_1',
+            'notify_time_2': '通知時刻_2',
+            'notify_time_3': '通知時刻_3',
+            'notify_time_4': '通知時刻_4',
+            'notify_time_5': '通知時刻_5',
+            'chatwork_room_id': '送り先_ChatworkルームID',
+            'mention_manager_id': 'メンション対象',
+            'target_status_1': '通知対象_1',
+            'target_status_2': '通知対象_2',
+            'target_status_3': '通知対象_3',
+            'period_from': '対象期間_From',
+            'period_to': '対象期間_To',
+            'updated_at': '作成日時',
+          },
+          dateFields: ['period_from', 'period_to'],
+          dateTimeFields: ['updated_at'],
         );
       }
 
@@ -1080,7 +1617,9 @@ class _AdminTasksPageState extends State<AdminTasksPage> {
           _chkSites = false;
           _chkAdmins = false;
           _chkMessagingMatrix = false;
+          _chkMailWhitelist = false;
           _chkShippingCompanies = false;
+          _chkNotificationSettings = false;
           _chkPasswords = false;
         });
       }
@@ -1198,11 +1737,44 @@ class _AdminTasksPageState extends State<AdminTasksPage> {
     );
   }
 
+  Widget _buildTargetStatusDropdown(String? value, ValueChanged<String?> onChanged) {
+    const options = ['確認中'];
+    return Expanded(
+      child: Container(
+        height: 42,
+        padding: const EdgeInsets.symmetric(horizontal: 8),
+        decoration: BoxDecoration(
+          color: Colors.white,
+          border: Border.all(color: Colors.black87, width: 1.5),
+        ),
+        child: DropdownButtonHideUnderline(
+          child: DropdownButton<String>(
+            isExpanded: true,
+            value: (value != null && options.contains(value)) ? value : null,
+            hint: const Text('選択', style: TextStyle(fontSize: 13)),
+            items: [
+              const DropdownMenuItem<String>(
+                value: null,
+                child: Text('未選択', style: TextStyle(fontSize: 13)),
+              ),
+              ...options.map(
+                (opt) => DropdownMenuItem<String>(
+                  value: opt,
+                  child: Text(opt, style: const TextStyle(fontSize: 13)),
+                ),
+              ),
+            ],
+            onChanged: onChanged,
+          ),
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     const greenHeaderColor = Color(0xFF009955);
     const bgLightGreen = Color(0xFFDDEED9);
-    // ★ 薄めの緑色（更新ボタン用）
     const lightGreenColor = Color(0xFF4CAF50);
 
     return Scaffold(
@@ -1365,7 +1937,9 @@ class _AdminTasksPageState extends State<AdminTasksPage> {
                       _buildCheckOption('現場名', _chkSites, (v) => setState(() => _chkSites = v!)),
                       _buildCheckOption('管理者', _chkAdmins, (v) => setState(() => _chkAdmins = v!)),
                       _buildCheckOption('送信設定', _chkMessagingMatrix, (v) => setState(() => _chkMessagingMatrix = v!)),
+                      _buildCheckOption('メール転送', _chkMailWhitelist, (v) => setState(() => _chkMailWhitelist = v!)),
                       _buildCheckOption('運送業者', _chkShippingCompanies, (v) => setState(() => _chkShippingCompanies = v!)),
+                      _buildCheckOption('通知設定', _chkNotificationSettings, (v) => setState(() => _chkNotificationSettings = v!)),
                       _buildCheckOption('パスワード', _chkPasswords, (v) => setState(() => _chkPasswords = v!)),
                     ],
                   ),
@@ -1566,7 +2140,6 @@ class _AdminTasksPageState extends State<AdminTasksPage> {
                   const Text('【担当現場を選択（複数可）】', style: TextStyle(fontSize: 13, fontWeight: FontWeight.bold)),
                   const SizedBox(height: 4),
 
-                  // ★ ListTile background color 警告解消のため Material で白背景を指定
                   Container(
                     height: 150,
                     decoration: BoxDecoration(border: Border.all(color: Colors.grey)),
@@ -1638,8 +2211,150 @@ class _AdminTasksPageState extends State<AdminTasksPage> {
 
                   const SizedBox(height: 20),
 
-                  // --- ★ ⑤ 運送業者追加・削除・表示順変更 ---
-                  const Text('⑤運送業者追加・削除・表示順変更', style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
+                  // --- ★ ⑤ メール転送相手先設定 ---
+                  const Text('⑤メール転送相手先設定', style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
+                  const SizedBox(height: 2),
+                  const Center(
+                    child: Text(
+                      '相手先の会社名とメールアドレスのドメイン（@を除くドメイン名）を入力して「追加」、\nもしくはプルダウンから選んで「更新」、または「削除」',
+                      style: TextStyle(fontSize: 11),
+                      textAlign: TextAlign.center,
+                    ),
+                  ),
+                  const SizedBox(height: 6),
+                  Row(
+                    children: [
+                      Expanded(
+                        flex: 3,
+                        child: Container(
+                          height: 42,
+                          color: Colors.white,
+                          child: TextField(
+                            controller: _mailVendorNameController,
+                            decoration: const InputDecoration(
+                              labelText: '会社名',
+                              border: OutlineInputBorder(),
+                              contentPadding: EdgeInsets.symmetric(horizontal: 8),
+                            ),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 6),
+                      Expanded(
+                        flex: 2,
+                        child: Container(
+                          height: 42,
+                          color: Colors.white,
+                          child: TextField(
+                            controller: _mailRoomIdController,
+                            keyboardType: TextInputType.number,
+                            decoration: const InputDecoration(
+                              labelText: 'Chatwork roomID（必須）',
+                              border: OutlineInputBorder(),
+                              contentPadding: EdgeInsets.symmetric(horizontal: 8),
+                            ),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      SizedBox(
+                        height: 38,
+                        child: ElevatedButton(
+                          onPressed: _addMailWhitelistDomain,
+                          style: ElevatedButton.styleFrom(
+                            backgroundColor: greenHeaderColor,
+                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+                          ),
+                          child: const Text('追加', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 6),
+                  Container(
+                    height: 42,
+                    color: Colors.white,
+                    child: TextField(
+                      controller: _mailDomainController,
+                      decoration: const InputDecoration(
+                        labelText: 'ドメイン（@を除く）',
+                        hintText: '例: kajitani-kogyo.co.jp',
+                        border: OutlineInputBorder(),
+                        contentPadding: EdgeInsets.symmetric(horizontal: 8),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 6),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: Container(
+                          height: 42,
+                          padding: const EdgeInsets.symmetric(horizontal: 8),
+                          decoration: BoxDecoration(color: Colors.white, border: Border.all(color: Colors.grey)),
+                          child: DropdownButtonHideUnderline(
+                            child: DropdownButton<String>(
+                              isExpanded: true,
+                              value: _selectedMailWhitelistId,
+                              items: _mailWhitelistList.map((item) {
+                                final vendor = item['vendor_name']?.toString() ?? '';
+                                final domain = item['domain']?.toString() ?? '';
+                                final room = item['chatwork_room_id']?.toString() ?? '';
+                                return DropdownMenuItem<String>(
+                                  value: item['id'].toString(),
+                                  child: Text('$vendor （$domain / roomID: $room）'),
+                                );
+                              }).toList(),
+                              onChanged: (val) {
+                                setState(() {
+                                  _selectedMailWhitelistId = val;
+                                  if (val == null) {
+                                    _mailVendorNameController.clear();
+                                    _mailDomainController.clear();
+                                    _mailRoomIdController.clear();
+                                  } else {
+                                    final item = _mailWhitelistList.firstWhere((e) => e['id'].toString() == val);
+                                    _mailVendorNameController.text = item['vendor_name']?.toString() ?? '';
+                                    _mailDomainController.text = item['domain']?.toString() ?? '';
+                                    _mailRoomIdController.text = item['chatwork_room_id']?.toString() ?? '';
+                                  }
+                                });
+                              },
+                            ),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 6),
+                      SizedBox(
+                        height: 38,
+                        child: ElevatedButton(
+                          onPressed: _updateMailWhitelistDomain,
+                          style: ElevatedButton.styleFrom(
+                            backgroundColor: lightGreenColor,
+                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+                          ),
+                          child: const Text('更新', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
+                        ),
+                      ),
+                      const SizedBox(width: 6),
+                      SizedBox(
+                        height: 38,
+                        child: ElevatedButton(
+                          onPressed: _deleteMailWhitelistDomain,
+                          style: ElevatedButton.styleFrom(
+                            backgroundColor: Colors.purple,
+                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+                          ),
+                          child: const Text('削除', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
+                        ),
+                      ),
+                    ],
+                  ),
+
+                  const SizedBox(height: 20),
+
+                  // --- ★ ⑥ 運送業者追加・削除・表示順変更 ---
+                  const Text('⑥運送業者追加・削除・表示順変更', style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
                   const SizedBox(height: 2),
                   const Center(
                     child: Text(
@@ -1651,7 +2366,6 @@ class _AdminTasksPageState extends State<AdminTasksPage> {
                   const SizedBox(height: 6),
                   Row(
                     children: [
-                      // 運送業者名
                       Expanded(
                         flex: 3,
                         child: Container(
@@ -1668,7 +2382,6 @@ class _AdminTasksPageState extends State<AdminTasksPage> {
                         ),
                       ),
                       const SizedBox(width: 6),
-                      // 表示順
                       Expanded(
                         flex: 1,
                         child: Container(
@@ -1700,7 +2413,6 @@ class _AdminTasksPageState extends State<AdminTasksPage> {
                     ],
                   ),
                   const SizedBox(height: 6),
-                  // ★ 追跡URL入力欄
                   Container(
                     height: 42,
                     color: Colors.white,
@@ -1783,8 +2495,183 @@ class _AdminTasksPageState extends State<AdminTasksPage> {
 
                   const SizedBox(height: 20),
 
-                  // --- ⑥ パスワード変更 ---
-                  const Text('⑥パスワード変更', style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
+                  // --- ★ ⑦ 通知設定 ---
+                  const Text('⑦通知設定', style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
+                  const SizedBox(height: 6),
+                  const Text('通知時刻（1件も入力が無ければ通知が送られません）', style: TextStyle(fontSize: 13, fontWeight: FontWeight.bold)),
+                  const SizedBox(height: 6),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 6,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: List.generate(5, (index) {
+                      return Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Text('${index + 1}）', style: const TextStyle(fontSize: 13, fontWeight: FontWeight.bold)),
+                          const SizedBox(width: 4),
+                          SizedBox(
+                            width: 72,
+                            height: 36,
+                            child: TextField(
+                              controller: _notifyTimeControllers[index],
+                              textAlign: TextAlign.center,
+                              style: const TextStyle(fontSize: 13, fontWeight: FontWeight.bold),
+                              decoration: const InputDecoration(
+                                hintText: '**:**',
+                                fillColor: Colors.white,
+                                filled: true,
+                                border: OutlineInputBorder(),
+                                contentPadding: EdgeInsets.symmetric(horizontal: 4, vertical: 6),
+                              ),
+                            ),
+                          ),
+                        ],
+                      );
+                    }),
+                  ),
+                  const SizedBox(height: 10),
+                  const Text('送り先（Chatwork ルームID）', style: TextStyle(fontSize: 13, fontWeight: FontWeight.bold)),
+                  const SizedBox(height: 4),
+                  SizedBox(
+                    height: 40,
+                    child: TextField(
+                      controller: _notifyRoomIdController,
+                      keyboardType: TextInputType.number,
+                      style: const TextStyle(fontSize: 14),
+                      decoration: const InputDecoration(
+                        fillColor: Colors.white,
+                        filled: true,
+                        border: OutlineInputBorder(borderSide: BorderSide(color: Colors.black87, width: 1.5)),
+                        enabledBorder: OutlineInputBorder(borderSide: BorderSide(color: Colors.black87, width: 1.5)),
+                        contentPadding: EdgeInsets.symmetric(horizontal: 8, vertical: 8),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  const Text('メンション対象者', style: TextStyle(fontSize: 13, fontWeight: FontWeight.bold)),
+                  const SizedBox(height: 4),
+                  Container(
+                    height: 42,
+                    padding: const EdgeInsets.symmetric(horizontal: 8),
+                    decoration: BoxDecoration(
+                      color: Colors.white,
+                      border: Border.all(color: Colors.black87, width: 1.5),
+                    ),
+                    child: DropdownButtonHideUnderline(
+                      child: DropdownButton<int?>(
+                        isExpanded: true,
+                        value: _messagingManagerList.any((m) => _parseIntNullable(m['id']) == _selectedMentionManagerId)
+                            ? _selectedMentionManagerId
+                            : null,
+                        hint: const Text('選択しない（空白）', style: TextStyle(fontSize: 13)),
+                        items: [
+                          const DropdownMenuItem<int?>(
+                            value: null,
+                            child: Text('選択しない（空白）', style: TextStyle(fontSize: 13)),
+                          ),
+                          ..._messagingManagerList.map((mgr) {
+                            final int? id = _parseIntNullable(mgr['id']);
+                            final name = mgr['manager_name']?.toString() ?? '';
+                            return DropdownMenuItem<int?>(
+                              value: id,
+                              child: Text(name, style: const TextStyle(fontSize: 13)),
+                            );
+                          }),
+                        ],
+                        onChanged: (val) => setState(() => _selectedMentionManagerId = val),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  const Text('通知対象', style: TextStyle(fontSize: 13, fontWeight: FontWeight.bold)),
+                  const SizedBox(height: 4),
+                  Row(
+                    children: [
+                      _buildTargetStatusDropdown(
+                        _selectedTargetStatus1,
+                        (val) => setState(() => _selectedTargetStatus1 = val),
+                      ),
+                      const SizedBox(width: 8),
+                      _buildTargetStatusDropdown(
+                        _selectedTargetStatus2,
+                        (val) => setState(() => _selectedTargetStatus2 = val),
+                      ),
+                      const SizedBox(width: 8),
+                      _buildTargetStatusDropdown(
+                        _selectedTargetStatus3,
+                        (val) => setState(() => _selectedTargetStatus3 = val),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 10),
+                  const Text('対象期間（入力が無ければ全期間が対象となります）', style: TextStyle(fontSize: 13, fontWeight: FontWeight.bold)),
+                  const SizedBox(height: 4),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: SizedBox(
+                          height: 40,
+                          child: TextField(
+                            controller: _periodFromController,
+                            textAlign: TextAlign.center,
+                            style: const TextStyle(fontSize: 13),
+                            decoration: const InputDecoration(
+                              hintText: '例: 2026-10-01',
+                              fillColor: Colors.white,
+                              filled: true,
+                              border: OutlineInputBorder(borderSide: BorderSide(color: Colors.black87, width: 1.5)),
+                              enabledBorder: OutlineInputBorder(borderSide: BorderSide(color: Colors.black87, width: 1.5)),
+                              contentPadding: EdgeInsets.symmetric(horizontal: 8, vertical: 8),
+                            ),
+                          ),
+                        ),
+                      ),
+                      const Padding(
+                        padding: EdgeInsets.symmetric(horizontal: 10),
+                        child: Text('〜', style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
+                      ),
+                      Expanded(
+                        child: SizedBox(
+                          height: 40,
+                          child: TextField(
+                            controller: _periodToController,
+                            textAlign: TextAlign.center,
+                            style: const TextStyle(fontSize: 13),
+                            decoration: const InputDecoration(
+                              hintText: '例: 2026-10-31',
+                              fillColor: Colors.white,
+                              filled: true,
+                              border: OutlineInputBorder(borderSide: BorderSide(color: Colors.black87, width: 1.5)),
+                              enabledBorder: OutlineInputBorder(borderSide: BorderSide(color: Colors.black87, width: 1.5)),
+                              contentPadding: EdgeInsets.symmetric(horizontal: 8, vertical: 8),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 8),
+                  Align(
+                    alignment: Alignment.centerRight,
+                    child: SizedBox(
+                      height: 38,
+                      child: ElevatedButton(
+                        onPressed: _saveNotificationSettings,
+                        style: ElevatedButton.styleFrom(
+                          backgroundColor: greenHeaderColor,
+                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+                          padding: const EdgeInsets.symmetric(horizontal: 24),
+                        ),
+                        child: const Text('保存', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
+                      ),
+                    ),
+                  ),
+
+                  const SizedBox(height: 20),
+
+                  // --- ⑧ パスワード変更 ---
+                  const Text('⑧パスワード変更', style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
                   const Text('・新しいパスワードを入力下さい\n同じものを「2回」入力下さい', style: TextStyle(fontSize: 12, color: Colors.grey)),
                   const SizedBox(height: 6),
 
