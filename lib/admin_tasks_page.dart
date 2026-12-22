@@ -255,7 +255,7 @@ class _AdminTasksPageState extends State<AdminTasksPage> {
       final response = await _supabase
           .from('mail_whitelist_domains')
           .select()
-          .order('id', ascending: true);
+          .eq('is_active', true).order('id', ascending: true);
       setState(() {
         _mailWhitelistList = List<Map<String, dynamic>>.from(response);
         _selectedMailWhitelistId = null;
@@ -288,16 +288,35 @@ class _AdminTasksPageState extends State<AdminTasksPage> {
       return;
     }
 
-    final isDuplicate = _mailWhitelistList.any(
-      (e) => _normalizeDomain(e['domain']?.toString() ?? '') == domain,
-    );
-    if (isDuplicate) {
-      _showSnackBar('そのドメイン「$domain」は既に登録されています（変更はプルダウン選択後に「更新」を押してください）');
-      return;
-    }
-
     setState(() => _isLoading = true);
     try {
+      final existing = await _supabase
+          .from('mail_whitelist_domains')
+          .select()
+          .eq('domain', domain)
+          .maybeSingle();
+
+      if (existing != null) {
+        if (existing['is_active'] == true) {
+          _showSnackBar('そのドメイン「$domain」は既に登録されています（変更はプルダウン選択後に「更新」を押してください）');
+          return;
+        }
+        final restore = await _showDialog(
+          '復元確認',
+          '削除済みのドメイン「$domain」を復元して上書きしますか？\n会社名: $vendorName\nChatwork roomID: $roomId',
+        );
+        if (restore == true) {
+          await _supabase.from('mail_whitelist_domains').update({
+            'vendor_name': vendorName,
+            'chatwork_room_id': roomId,
+            'is_active': true,
+          }).eq('id', existing['id']);
+          _showSnackBar('メール転送相手先「$vendorName」（$domain）を復元しました');
+          await _fetchMailWhitelistDomains(clearInputs: true);
+        }
+        return;
+      }
+
       await _supabase.from('mail_whitelist_domains').insert({
         'vendor_name': vendorName,
         'domain': domain,
@@ -388,10 +407,8 @@ class _AdminTasksPageState extends State<AdminTasksPage> {
     setState(() => _isLoading = true);
     try {
       await _supabase
-          .from('mail_whitelist_domains')
-          .delete()
-          .eq('id', _selectedMailWhitelistId!);
-      _showSnackBar('メール転送相手先を削除しました');
+          .from('mail_whitelist_domains').update({'is_active': false}).eq('id', _selectedMailWhitelistId!);
+      _showSnackBar('メール転送相手先を削除済にしました');
       await _fetchMailWhitelistDomains(clearInputs: true);
     } catch (e) {
       _showSnackBar('削除に失敗しました: $e');
@@ -1526,7 +1543,7 @@ class _AdminTasksPageState extends State<AdminTasksPage> {
             'created_at': '作成日時',
           },
           dateTimeFields: ['created_at'],
-          checkFields: ['is_active'],
+          customTextTransform: {'is_active': (val) => (val == false || val?.toString().toLowerCase() == 'false') ? '削除済' : ''},
         );
       }
 
