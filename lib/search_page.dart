@@ -161,14 +161,23 @@ class _SearchPageState extends State<SearchPage> {
     return query;
   }
 
-  dynamic _applyItemOrFilter(dynamic query, String inputText) {
+  dynamic _applyItemOrFilter(
+    dynamic query,
+    String inputText, {
+    bool includeLeaseItem = false,
+  }) {
     final trimmed = inputText.trim();
     if (trimmed.isEmpty) return query;
 
     final keywords = trimmed.split(RegExp(r'\s+')).where((k) => k.isNotEmpty).toList();
     if (keywords.isEmpty) return query;
 
-    final orConditions = keywords.map((word) => 'item.ilike.%$word%').join(',');
+    final orConditions = keywords.expand((word) {
+      if (includeLeaseItem) {
+        return ['item.ilike.%$word%', 'lease_item.ilike.%$word%'];
+      }
+      return ['item.ilike.%$word%'];
+    }).join(',');
     return query.or(orConditions);
   }
 
@@ -202,7 +211,11 @@ class _SearchPageState extends State<SearchPage> {
       query = query.eq('operation_type', 'DELETE');
     }
 
-    query = _applyItemOrFilter(query, _orderItemController.text);
+    query = _applyItemOrFilter(
+      query,
+      _orderItemController.text,
+      includeLeaseItem: true,
+    );
 
     final response = await query.order('created_at', ascending: false);
 
@@ -715,7 +728,7 @@ class _SearchPageState extends State<SearchPage> {
                         const SizedBox(height: 8),
                         const Align(
                           alignment: Alignment.centerLeft,
-                          child: Text('品名：部分一致（スペース区切りでOR条件）', style: TextStyle(fontSize: 12, color: Colors.black87)),
+                          child: Text('品名・リース品名：部分一致（スペース区切りでOR条件）', style: TextStyle(fontSize: 12, color: Colors.black87)),
                         ),
                         const SizedBox(height: 4),
                         TextField(

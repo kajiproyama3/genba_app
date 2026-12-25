@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+﻿import 'package:flutter/material.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:excel/excel.dart' hide Border;
 import 'package:flutter/foundation.dart' show kIsWeb;
@@ -24,19 +24,19 @@ class _AdminTasksPageState extends State<AdminTasksPage> {
   // ★ 運送業者マスタ用コントローラー
   final _shippingCompanyNameController = TextEditingController();
   final _sortOrderController = TextEditingController();
-  final _trackingUrlController = TextEditingController(); // ★ 追跡URL用
+   final _trackingUrlController = TextEditingController(); // ★ 追跡URL用
 
   String? _selectedSiteId;
-  List<Map<String, dynamic>> _siteList = [];
+   List<Map<String, dynamic>> _siteList = [];
 
-  String? _selectedAdminId;
+    String? _selectedAdminId;
   List<Map<String, dynamic>> _adminList = [];
 
-  List<Map<String, dynamic>> _messagingManagerList = [];
+   List<Map<String, dynamic>> _messagingManagerList = [];
   String? _selectedManagerId;
   List<String> _selectedTargetSites = [];
 
-  // ★ 運送業者マスタ用リスト・選択ID
+   // ★ ⑥ 運送業者マスタ用リスト・選択ID
   String? _selectedShippingCompanyId;
   List<Map<String, dynamic>> _shippingCompanyList = [];
 
@@ -835,6 +835,8 @@ class _AdminTasksPageState extends State<AdminTasksPage> {
             'due_time': '希望時刻',
             'fast': '最短希望',
             'item': '品名',
+            'is_unsure_sale': '悩み中',
+            'lease_item': 'リース品名',
             'pickup': '取りに行く',
             'delivery': '配達',
             'place': '場所',
@@ -851,7 +853,7 @@ class _AdminTasksPageState extends State<AdminTasksPage> {
           },
           dateFields: ['date', 'due'],
           dateTimeFields: ['action_at', 'updated_at'],
-          checkFields: ['fast', 'pickup'],
+          checkFields: ['fast', 'is_unsure_sale', 'pickup'],
           customTextTransform: {
             'action_type': (val) {
               if (val == 'INSERT') return '新規';
@@ -1067,7 +1069,7 @@ class _AdminTasksPageState extends State<AdminTasksPage> {
       final fileBytes = excel.encode();
       if (fileBytes != null) {
         final todayStr = DateFormat('yyyyMMdd').format(DateTime.now());
-        final fileName = '発注返却システムデータ_$todayStr.xlsx';
+        final fileName = 'eagleBASEデータ_$todayStr.xlsx';
 
         excel.save(fileName: fileName);
         _showSnackBar('ファイルをダウンロードしました');
