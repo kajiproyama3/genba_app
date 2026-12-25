@@ -25,12 +25,14 @@ class EditRepairPage extends StatefulWidget {
   final Map<String, dynamic> repairData;
   final bool isManager;
   final String? inputUserName;
+  final bool isReadOnly;
 
   const EditRepairPage({
     super.key,
     required this.repairData,
     this.isManager = true,
     this.inputUserName,
+    this.isReadOnly = false,
   });
 
   @override
@@ -67,6 +69,8 @@ class _EditRepairPageState extends State<EditRepairPage> {
   @override
   void initState() {
     super.initState();
+    _siteName = widget.repairData['site'] ?? '';
+    _siteSeq = widget.repairData['site_seq'];
     _itemController = TextEditingController(text: widget.repairData['item'] ?? '');
     _placeController = TextEditingController(text: widget.repairData['place'] ?? '');
 
@@ -154,6 +158,30 @@ class _EditRepairPageState extends State<EditRepairPage> {
         lower.endsWith('.txt');
   }
 
+  void _applyRepairFields(Map<String, dynamic> data) {
+    _siteName = data['site'] ?? '';
+    _siteSeq = data['site_seq'];
+
+    _contactDate = data['contact_date'] != null ? DateTime.tryParse(data['contact_date']) : null;
+    _preferredDate = data['preferred_date'] != null ? DateTime.tryParse(data['preferred_date']) : null;
+    _isFast = data['fast'] ?? false;
+
+    _isExchange = (data['is_exchange'] == true);
+    _isRepair = (data['is_repair'] == true);
+    _isReturn = (data['is_return'] == true);
+
+    _selectedStatus = data['status'] is int ? data['status'] : 1;
+
+    _itemController.text = data['item'] ?? '';
+    _placeController.text = data['place'] ?? '';
+
+    _parseExistingAttachments(
+      data['attachment_url']?.toString(),
+      data['attachment_name']?.toString(),
+    );
+    _newSelectedFiles.clear();
+  }
+
   Future<void> _checkAndDeleteGuard() async {
     try {
       final id = widget.repairData['id'];
@@ -164,46 +192,33 @@ class _EditRepairPageState extends State<EditRepairPage> {
           .maybeSingle();
 
       if (res == null) {
+        if (widget.isReadOnly) {
+          _applyRepairFields(widget.repairData);
+          if (mounted) setState(() => _isLoading = false);
+          return;
+        }
         if (mounted) {
           await _showAlreadyDeletedDialog('このデータは既に存在しません。');
         }
         return;
       }
 
-      if (res['operation_type'] == 'DELETE') {
+      if (!widget.isReadOnly && res['operation_type'] == 'DELETE') {
         if (mounted) {
           await _showAlreadyDeletedDialog('このデータは既に他のユーザーによってキャンセル（削除）されています。');
         }
         return;
       }
 
-      final data = res;
-      _siteName = data['site'] ?? '';
-      _siteSeq = data['site_seq'];
-
-      _contactDate = data['contact_date'] != null ? DateTime.tryParse(data['contact_date']) : null;
-      _preferredDate = data['preferred_date'] != null ? DateTime.tryParse(data['preferred_date']) : null;
-      _isFast = data['fast'] ?? false;
-
-      _isExchange = (data['is_exchange'] == true);
-      _isRepair = (data['is_repair'] == true);
-      _isReturn = (data['is_return'] == true);
-
-      _selectedStatus = data['status'] is int ? data['status'] : 1;
-
-      _itemController.text = data['item'] ?? '';
-      _placeController.text = data['place'] ?? '';
-
-      _parseExistingAttachments(
-        data['attachment_url']?.toString(),
-        data['attachment_name']?.toString(),
-      );
-      _newSelectedFiles.clear();
+      _applyRepairFields(res);
 
       if (mounted) setState(() => _isLoading = false);
     } catch (e) {
       debugPrint('データ取得エラー: $e');
       if (mounted) {
+        if (widget.isReadOnly) {
+          _applyRepairFields(widget.repairData);
+        }
         setState(() => _isLoading = false);
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(content: Text('データ取得に失敗しました: $e')),
@@ -240,6 +255,7 @@ class _EditRepairPageState extends State<EditRepairPage> {
   }
 
   Future<void> _selectDate(BuildContext context, bool isContactDate) async {
+    if (widget.isReadOnly) return;
     final now = DateTime.now();
 
     final DateTime minDate = isContactDate
@@ -400,6 +416,7 @@ class _EditRepairPageState extends State<EditRepairPage> {
   }
 
   Future<void> _openAttachment(String url, String fileName) async {
+    if (widget.isReadOnly) return;
     if (!_isPreviewable(fileName)) {
       await _showMessageDialog(
         'プレビュー',
@@ -432,6 +449,7 @@ class _EditRepairPageState extends State<EditRepairPage> {
   }
 
   Future<void> _downloadAttachment(String url, String fileName) async {
+    if (widget.isReadOnly) return;
     try {
       final baseUri = Uri.parse(url.trim());
       final newParams = Map<String, String>.from(baseUri.queryParameters);
@@ -487,6 +505,7 @@ class _EditRepairPageState extends State<EditRepairPage> {
   }
 
   Future<void> _replaceExistingAttachmentAt(int index, StateSetter setDialogState) async {
+    if (widget.isReadOnly) return;
     try {
       final result = await FilePicker.platform.pickFiles(
         allowMultiple: false,
@@ -513,6 +532,7 @@ class _EditRepairPageState extends State<EditRepairPage> {
   }
 
   Future<void> _replaceNewAttachmentAt(int index, StateSetter setDialogState) async {
+    if (widget.isReadOnly) return;
     try {
       final result = await FilePicker.platform.pickFiles(
         allowMultiple: false,
@@ -538,6 +558,7 @@ class _EditRepairPageState extends State<EditRepairPage> {
   }
 
   Future<void> _addMultipleAttachments(StateSetter setDialogState) async {
+    if (widget.isReadOnly) return;
     final remaining = maxAttachmentCount - _totalAttachmentCount;
     if (remaining <= 0) {
       if (context.mounted) {
@@ -620,6 +641,7 @@ class _EditRepairPageState extends State<EditRepairPage> {
   }
 
   Future<void> _showAttachmentDialog() async {
+    if (widget.isReadOnly) return;
     final bool isMobile = _isMobileDevice(context);
 
     showDialog(
@@ -913,6 +935,7 @@ class _EditRepairPageState extends State<EditRepairPage> {
   }
 
   Future<void> _saveChanges() async {
+    if (widget.isReadOnly) return;
     final id = widget.repairData['id'];
 
     final latestCheck = await _supabase.from('repairs').select('operation_type').eq('id', id).maybeSingle();
@@ -1057,6 +1080,7 @@ class _EditRepairPageState extends State<EditRepairPage> {
   }
 
   Future<void> _handleCancel() async {
+    if (widget.isReadOnly) return;
     final confirm = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
@@ -1136,9 +1160,12 @@ class _EditRepairPageState extends State<EditRepairPage> {
 
   @override
   Widget build(BuildContext context) {
+    final bool isReadOnly = widget.isReadOnly;
     final dateFormat = DateFormat('yyyy-MM-dd');
     final buttonBgColor = _selectedStatus == 3 ? Colors.yellow : Colors.grey[300];
     const buttonTextColor = Colors.black;
+
+    final String screenModeTitle = isReadOnly ? 'キャンセル済（故障/交換依頼）' : '編集（故障/交換依頼）';
 
     final bool isMobile = _isMobileDevice(context);
     final displayNames = _allAttachmentDisplayNames;
@@ -1149,8 +1176,12 @@ class _EditRepairPageState extends State<EditRepairPage> {
       appBar: PreferredSize(
         preferredSize: const Size.fromHeight(80.0),
         child: AppBar(
-          backgroundColor: widget.isManager ? const Color(0xFF009856) : const Color(0xFFEFF5B8),
-          foregroundColor: widget.isManager ? Colors.white : Colors.black,
+          backgroundColor: isReadOnly
+              ? const Color(0xFFE8F5C8)
+              : (widget.isManager ? const Color(0xFF009856) : const Color(0xFFEFF5B8)),
+          foregroundColor: isReadOnly
+              ? Colors.black
+              : (widget.isManager ? Colors.white : Colors.black),
           elevation: 0,
           centerTitle: true,
           toolbarHeight: 80.0,
@@ -1161,9 +1192,9 @@ class _EditRepairPageState extends State<EditRepairPage> {
                 widget.isManager ? '管理者画面' : '利用者画面',
                 style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
               ),
-              const Text(
-                '編集（故障/交換依頼）',
-                style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold),
+              Text(
+                screenModeTitle,
+                style: const TextStyle(fontSize: 20, fontWeight: FontWeight.bold),
               ),
             ],
           ),
@@ -1173,307 +1204,312 @@ class _EditRepairPageState extends State<EditRepairPage> {
           ? const Center(child: CircularProgressIndicator())
           : SingleChildScrollView(
               padding: const EdgeInsets.all(16.0),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Row(
-                    children: [
-                      Expanded(
-                        flex: 3,
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            const Text('現場名', style: TextStyle(fontSize: 14, color: Colors.black54)),
-                            const SizedBox(height: 4),
-                            Container(
-                              width: double.infinity,
-                              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
-                              decoration: BoxDecoration(
-                                color: Colors.white,
-                                borderRadius: BorderRadius.circular(8),
-                                border: Border.all(color: Colors.black38),
+              child: AbsorbPointer(
+                absorbing: isReadOnly,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Expanded(
+                          flex: 3,
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              const Text('現場名', style: TextStyle(fontSize: 14, color: Colors.black54)),
+                              const SizedBox(height: 4),
+                              Container(
+                                width: double.infinity,
+                                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+                                decoration: BoxDecoration(
+                                  color: isReadOnly ? Colors.grey[200] : Colors.white,
+                                  borderRadius: BorderRadius.circular(8),
+                                  border: Border.all(color: Colors.black38),
+                                ),
+                                child: Text(_siteName, style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
                               ),
-                              child: Text(_siteName, style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
-                            ),
-                          ],
+                            ],
+                          ),
                         ),
-                      ),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        flex: 1,
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            const Text('連番', style: TextStyle(fontSize: 14, color: Colors.black54)),
-                            const SizedBox(height: 4),
-                            Container(
-                              width: double.infinity,
-                              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
-                              decoration: BoxDecoration(
-                                color: Colors.white,
-                                borderRadius: BorderRadius.circular(8),
-                                border: Border.all(color: Colors.black38),
-                              ),
-                              child: Center(
-                                child: Text(
-                                  _siteSeq != null ? _siteSeq.toString() : '',
-                                  style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          flex: 1,
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              const Text('連番', style: TextStyle(fontSize: 14, color: Colors.black54)),
+                              const SizedBox(height: 4),
+                              Container(
+                                width: double.infinity,
+                                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+                                decoration: BoxDecoration(
+                                  color: isReadOnly ? Colors.grey[200] : Colors.white,
+                                  borderRadius: BorderRadius.circular(8),
+                                  border: Border.all(color: Colors.black38),
+                                ),
+                                child: Center(
+                                  child: Text(
+                                    _siteSeq != null ? _siteSeq.toString() : '',
+                                    style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+                                  ),
                                 ),
                               ),
-                            ),
-                          ],
+                            ],
+                          ),
                         ),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 12),
-
-                  const Text('連絡日', style: TextStyle(fontSize: 14, color: Colors.black54)),
-                  const SizedBox(height: 4),
-                  InkWell(
-                    onTap: () => _selectDate(context, true),
-                    child: Container(
-                      width: double.infinity,
-                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
-                      decoration: BoxDecoration(
-                        color: Colors.white,
-                        borderRadius: BorderRadius.circular(8),
-                        border: Border.all(color: Colors.black38),
-                      ),
-                      child: Text(
-                        _contactDate != null ? dateFormat.format(_contactDate!) : '日付を選択',
-                        style: const TextStyle(fontSize: 16),
-                      ),
-                    ),
-                  ),
-                  const SizedBox(height: 12),
-
-                  const Text('希望日', style: TextStyle(fontSize: 14, color: Colors.black54)),
-                  const SizedBox(height: 4),
-                  InkWell(
-                    onTap: () => _selectDate(context, false),
-                    child: Container(
-                      width: double.infinity,
-                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
-                      decoration: BoxDecoration(
-                        color: Colors.white,
-                        borderRadius: BorderRadius.circular(8),
-                        border: Border.all(color: Colors.black38),
-                      ),
-                      child: Text(
-                        _preferredDate != null ? dateFormat.format(_preferredDate!) : '希望日を選択',
-                        style: const TextStyle(fontSize: 16),
-                      ),
-                    ),
-                  ),
-                  const SizedBox(height: 12),
-
-                  Row(
-                    children: [
-                      const Text('最短希望', style: TextStyle(fontSize: 15)),
-                      Checkbox(
-                        value: _isFast,
-                        onChanged: (v) => setState(() => _isFast = v ?? false),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 8),
-
-                  const Text('品名・症状', style: TextStyle(fontSize: 14, color: Colors.black54)),
-                  const SizedBox(height: 4),
-                  TextField(
-                    controller: _itemController,
-                    maxLines: 4,
-                    keyboardType: TextInputType.multiline,
-                    decoration: InputDecoration(
-                      fillColor: Colors.white,
-                      filled: true,
-                      hintText: "例：セーバーソーの交換",
-                      border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
-                    ),
-                  ),
-                  const SizedBox(height: 12),
-
-                  const Text('場所', style: TextStyle(fontSize: 14, color: Colors.black54)),
-                  const SizedBox(height: 4),
-                  TextField(
-                    controller: _placeController,
-                    keyboardType: TextInputType.multiline,
-                    decoration: InputDecoration(
-                      fillColor: Colors.white,
-                      filled: true,
-                      isDense: true,
-                      contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-                      hintText: "例：尼崎",
-                      border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
-                    ),
-                  ),
-                  const SizedBox(height: 16),
-
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceAround,
-                    children: [
-                      _buildOptionCheckbox('交換', _isExchange, (v) => setState(() => _isExchange = v)),
-                      _buildOptionCheckbox('現場修理', _isRepair, (v) => setState(() => _isRepair = v)),
-                      _buildOptionCheckbox('返却', _isReturn, (v) => setState(() => _isReturn = v)),
-                    ],
-                  ),
-                  const SizedBox(height: 16),
-
-                  Container(
-                    padding: const EdgeInsets.all(12),
-                    decoration: BoxDecoration(
-                      color: Colors.white,
-                      borderRadius: BorderRadius.circular(8),
-                      border: Border.all(color: Colors.grey.shade400),
-                    ),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Row(
-                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                          children: [
-                            const Text('添付ファイル', style: TextStyle(fontSize: 13, fontWeight: FontWeight.bold)),
-                            ElevatedButton.icon(
-                              onPressed: _showAttachmentDialog,
-                              icon: const Icon(Icons.attach_file, size: 16),
-                              label: Text(hasAnyFile ? '変更' : '添付'),
-                              style: ElevatedButton.styleFrom(
-                                backgroundColor: Colors.white,
-                                foregroundColor: const Color(0xFFFF9800),
-                                side: const BorderSide(color: Color(0xFFFF9800)),
-                              ),
-                            ),
-                          ],
-                        ),
-                        const SizedBox(height: 6),
-                        if (!hasAnyFile)
-                          const Text(
-                            '添付ファイルなし',
-                            style: TextStyle(fontSize: 13, color: Colors.black54),
-                          )
-                        else ...[
-                          ...List.generate(_existingAttachments.length, (index) {
-                            final item = _existingAttachments[index];
-                            return Padding(
-                              padding: const EdgeInsets.only(bottom: 4),
-                              child: Row(
-                                children: [
-                                  Expanded(
-                                    child: Text(
-                                      item.name,
-                                      style: const TextStyle(fontSize: 13, color: Colors.black87),
-                                      overflow: TextOverflow.ellipsis,
-                                    ),
-                                  ),
-                                  IconButton(
-                                    icon: const Icon(Icons.visibility, color: Color(0xFFFF9800), size: 20),
-                                    tooltip: 'プレビュー',
-                                    constraints: const BoxConstraints(),
-                                    padding: const EdgeInsets.symmetric(horizontal: 6),
-                                    onPressed: () => _openAttachment(item.url, item.name),
-                                  ),
-                                  if (!isMobile)
-                                    IconButton(
-                                      icon: const Icon(Icons.download, color: Color(0xFFFF9800), size: 20),
-                                      tooltip: 'ダウンロード',
-                                      constraints: const BoxConstraints(),
-                                      padding: const EdgeInsets.only(left: 4),
-                                      onPressed: () => _downloadAttachment(item.url, item.name),
-                                    ),
-                                ],
-                              ),
-                            );
-                          }),
-                          ..._newSelectedFiles.map((file) {
-                            return Padding(
-                              padding: const EdgeInsets.only(bottom: 4),
-                              child: Text(
-                                '${file.name}（新規・未保存）',
-                                style: const TextStyle(fontSize: 13, color: Colors.blue),
-                                overflow: TextOverflow.ellipsis,
-                              ),
-                            );
-                          }),
-                        ],
                       ],
                     ),
-                  ),
-                  const SizedBox(height: 24),
+                    const SizedBox(height: 12),
 
-                  Center(
-                    child: SizedBox(
-                      width: 220,
-                      height: 45,
-                      child: ElevatedButton(
-                        style: ElevatedButton.styleFrom(
-                          backgroundColor: buttonBgColor,
-                          foregroundColor: buttonTextColor,
-                          elevation: 2,
-                          disabledBackgroundColor: buttonBgColor,
-                          disabledForegroundColor: buttonTextColor,
+                    const Text('連絡日', style: TextStyle(fontSize: 14, color: Colors.black54)),
+                    const SizedBox(height: 4),
+                    InkWell(
+                      onTap: isReadOnly ? null : () => _selectDate(context, true),
+                      child: Container(
+                        width: double.infinity,
+                        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+                        decoration: BoxDecoration(
+                          color: isReadOnly ? Colors.grey[200] : Colors.white,
+                          borderRadius: BorderRadius.circular(8),
+                          border: Border.all(color: Colors.black38),
                         ),
-                        onPressed: !widget.isManager
-                            ? null
-                            : () {
-                                setState(() {
-                                  _selectedStatus = _selectedStatus == 3 ? 1 : 3;
-                                });
-                              },
                         child: Text(
-                          _selectedStatus == 3 ? '手配完了しました' : '確認中',
-                          style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14),
+                          _contactDate != null ? dateFormat.format(_contactDate!) : '日付を選択',
+                          style: const TextStyle(fontSize: 16),
                         ),
                       ),
                     ),
-                  ),
-                  const SizedBox(height: 16),
+                    const SizedBox(height: 12),
 
-                  Row(
-                    children: [
-                      Expanded(
-                        child: SizedBox(
-                          height: 45,
-                          child: ElevatedButton(
-                            style: ElevatedButton.styleFrom(
-                              backgroundColor: Colors.amber,
-                              foregroundColor: Colors.black,
-                            ),
-                            onPressed: _handleCancel,
-                            child: const Text('キャンセル', style: TextStyle(fontWeight: FontWeight.bold)),
+                    const Text('希望日', style: TextStyle(fontSize: 14, color: Colors.black54)),
+                    const SizedBox(height: 4),
+                    InkWell(
+                      onTap: isReadOnly ? null : () => _selectDate(context, false),
+                      child: Container(
+                        width: double.infinity,
+                        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+                        decoration: BoxDecoration(
+                          color: isReadOnly ? Colors.grey[200] : Colors.white,
+                          borderRadius: BorderRadius.circular(8),
+                          border: Border.all(color: Colors.black38),
+                        ),
+                        child: Text(
+                          _preferredDate != null ? dateFormat.format(_preferredDate!) : '希望日を選択',
+                          style: const TextStyle(fontSize: 16),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+
+                    Row(
+                      children: [
+                        const Text('最短希望', style: TextStyle(fontSize: 15)),
+                        Checkbox(
+                          value: _isFast,
+                          onChanged: isReadOnly ? null : (v) => setState(() => _isFast = v ?? false),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 8),
+
+                    const Text('品名・症状', style: TextStyle(fontSize: 14, color: Colors.black54)),
+                    const SizedBox(height: 4),
+                    TextField(
+                      controller: _itemController,
+                      enabled: !isReadOnly,
+                      maxLines: 4,
+                      keyboardType: TextInputType.multiline,
+                      decoration: InputDecoration(
+                        fillColor: isReadOnly ? Colors.grey[200] : Colors.white,
+                        filled: true,
+                        hintText: "例：セーバーソーの交換",
+                        border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+
+                    const Text('場所', style: TextStyle(fontSize: 14, color: Colors.black54)),
+                    const SizedBox(height: 4),
+                    TextField(
+                      controller: _placeController,
+                      enabled: !isReadOnly,
+                      keyboardType: TextInputType.multiline,
+                      decoration: InputDecoration(
+                        fillColor: isReadOnly ? Colors.grey[200] : Colors.white,
+                        filled: true,
+                        isDense: true,
+                        contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                        hintText: "例：尼崎",
+                        border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
+                      ),
+                    ),
+                    const SizedBox(height: 16),
+
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceAround,
+                      children: [
+                        _buildOptionCheckbox('交換', _isExchange, isReadOnly, (v) => setState(() => _isExchange = v)),
+                        _buildOptionCheckbox('現場修理', _isRepair, isReadOnly, (v) => setState(() => _isRepair = v)),
+                        _buildOptionCheckbox('返却', _isReturn, isReadOnly, (v) => setState(() => _isReturn = v)),
+                      ],
+                    ),
+                    const SizedBox(height: 16),
+
+                    Container(
+                      padding: const EdgeInsets.all(12),
+                      decoration: BoxDecoration(
+                        color: isReadOnly ? Colors.grey[100] : Colors.white,
+                        borderRadius: BorderRadius.circular(8),
+                        border: Border.all(color: Colors.grey.shade400),
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Row(
+                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                            children: [
+                              const Text('添付ファイル', style: TextStyle(fontSize: 13, fontWeight: FontWeight.bold)),
+                              ElevatedButton.icon(
+                                onPressed: isReadOnly ? null : _showAttachmentDialog,
+                                icon: const Icon(Icons.attach_file, size: 16),
+                                label: Text(hasAnyFile ? '変更' : '添付'),
+                                style: ElevatedButton.styleFrom(
+                                  backgroundColor: Colors.white,
+                                  foregroundColor: const Color(0xFFFF9800),
+                                  side: const BorderSide(color: Color(0xFFFF9800)),
+                                ),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 6),
+                          if (!hasAnyFile)
+                            const Text(
+                              '添付ファイルなし',
+                              style: TextStyle(fontSize: 13, color: Colors.black54),
+                            )
+                          else ...[
+                            ...List.generate(_existingAttachments.length, (index) {
+                              final item = _existingAttachments[index];
+                              return Padding(
+                                padding: const EdgeInsets.only(bottom: 4),
+                                child: Row(
+                                  children: [
+                                    Expanded(
+                                      child: Text(
+                                        item.name,
+                                        style: const TextStyle(fontSize: 13, color: Colors.black87),
+                                        overflow: TextOverflow.ellipsis,
+                                      ),
+                                    ),
+                                    IconButton(
+                                      icon: const Icon(Icons.visibility, color: Color(0xFFFF9800), size: 20),
+                                      tooltip: 'プレビュー',
+                                      constraints: const BoxConstraints(),
+                                      padding: const EdgeInsets.symmetric(horizontal: 6),
+                                      onPressed: isReadOnly ? null : () => _openAttachment(item.url, item.name),
+                                    ),
+                                    if (!isMobile)
+                                      IconButton(
+                                        icon: const Icon(Icons.download, color: Color(0xFFFF9800), size: 20),
+                                        tooltip: 'ダウンロード',
+                                        constraints: const BoxConstraints(),
+                                        padding: const EdgeInsets.only(left: 4),
+                                        onPressed: isReadOnly ? null : () => _downloadAttachment(item.url, item.name),
+                                      ),
+                                  ],
+                                ),
+                              );
+                            }),
+                            ..._newSelectedFiles.map((file) {
+                              return Padding(
+                                padding: const EdgeInsets.only(bottom: 4),
+                                child: Text(
+                                  '${file.name}（新規・未保存）',
+                                  style: const TextStyle(fontSize: 13, color: Colors.blue),
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                              );
+                            }),
+                          ],
+                        ],
+                      ),
+                    ),
+                    const SizedBox(height: 24),
+
+                    Center(
+                      child: SizedBox(
+                        width: 220,
+                        height: 45,
+                        child: ElevatedButton(
+                          style: ElevatedButton.styleFrom(
+                            backgroundColor: buttonBgColor,
+                            foregroundColor: buttonTextColor,
+                            elevation: 2,
+                            disabledBackgroundColor: buttonBgColor,
+                            disabledForegroundColor: buttonTextColor,
+                          ),
+                          onPressed: (!isReadOnly && widget.isManager)
+                              ? () {
+                                  setState(() {
+                                    _selectedStatus = _selectedStatus == 3 ? 1 : 3;
+                                  });
+                                }
+                              : null,
+                          child: Text(
+                            _selectedStatus == 3 ? '手配完了しました' : '確認中',
+                            style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14),
                           ),
                         ),
                       ),
-                      const SizedBox(width: 12),
-                      Expanded(
-                        flex: 2,
-                        child: SizedBox(
-                          height: 45,
-                          child: ElevatedButton(
-                            style: ElevatedButton.styleFrom(
-                              backgroundColor: const Color(0xFFEEDDFF),
-                              foregroundColor: Colors.purple[900],
+                    ),
+                    const SizedBox(height: 16),
+
+                    Row(
+                      children: [
+                        Expanded(
+                          child: SizedBox(
+                            height: 45,
+                            child: ElevatedButton(
+                              style: ElevatedButton.styleFrom(
+                                backgroundColor: Colors.amber,
+                                foregroundColor: Colors.black,
+                              ),
+                              onPressed: isReadOnly ? null : _handleCancel,
+                              child: const Text('キャンセル', style: TextStyle(fontWeight: FontWeight.bold)),
                             ),
-                            onPressed: _saveChanges,
-                            child: const Text('保存する', style: TextStyle(fontWeight: FontWeight.bold)),
                           ),
                         ),
-                      ),
-                    ],
-                  ),
-                ],
+                        const SizedBox(width: 12),
+                        Expanded(
+                          flex: 2,
+                          child: SizedBox(
+                            height: 45,
+                            child: ElevatedButton(
+                              style: ElevatedButton.styleFrom(
+                                backgroundColor: const Color(0xFFEEDDFF),
+                                foregroundColor: Colors.purple[900],
+                              ),
+                              onPressed: isReadOnly ? null : _saveChanges,
+                              child: const Text('保存する', style: TextStyle(fontWeight: FontWeight.bold)),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
               ),
             ),
     );
   }
 
-  Widget _buildOptionCheckbox(String label, bool value, ValueChanged<bool> onChanged) {
+  Widget _buildOptionCheckbox(String label, bool value, bool isReadOnly, ValueChanged<bool> onChanged) {
     return Column(
       children: [
         Text(label, style: const TextStyle(fontSize: 13)),
         Checkbox(
           value: value,
-          onChanged: (v) => onChanged(v ?? false),
+          onChanged: isReadOnly ? null : (v) => onChanged(v ?? false),
         ),
       ],
     );

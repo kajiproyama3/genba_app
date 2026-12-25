@@ -15,6 +15,9 @@ import 'dart:io';
 import 'helper/web_speech_helper.dart';
 import 'admin_session.dart';
 
+typedef JsonMap = Map<String, dynamic>;
+typedef JsonList = List<JsonMap>;
+
 class _ExistingAttachmentItem {
   String url;
   String name;
@@ -29,12 +32,14 @@ class EditOrderPage extends StatefulWidget {
   final int orderId;
   final bool isManager;
   final String? inputUserName;
+  final bool isReadOnly;
 
   const EditOrderPage({
     super.key,
     required this.orderId,
     required this.isManager,
     this.inputUserName,
+    this.isReadOnly = false,
   });
 
   @override
@@ -47,7 +52,7 @@ class _EditOrderPageState extends State<EditOrderPage> {
 
   final SupabaseClient supabase = Supabase.instance.client;
 
-  Map<String, dynamic>? originalOrder;
+  JsonMap? originalOrder;
   bool isLoading = true;
   bool _isSaving = false;
 
@@ -57,10 +62,11 @@ class _EditOrderPageState extends State<EditOrderPage> {
   bool isFast = false;
   bool isPickup = false;
   bool isDelivery = false;
+  bool isUnsureSale = false;
   int currentStatus = 1;
   int initialStatus = 1;
 
-  List<Map<String, dynamic>> shippingCompanies = [];
+  JsonList shippingCompanies = [];
   String? selectedShippingCompany;
   late final TextEditingController trackingNumberController;
 
@@ -70,18 +76,22 @@ class _EditOrderPageState extends State<EditOrderPage> {
 
   final Set<String> selectedTimeOptions = {};
   late final TextEditingController itemController;
+  late final TextEditingController leaseItemController;
   late final TextEditingController placeController;
   late final TextEditingController timeTextController;
 
   final FocusNode itemFocusNode = FocusNode();
+  final FocusNode leaseItemFocusNode = FocusNode();
 
   late stt.SpeechToText _speech;
   bool _isListening = false;
+  String? _listeningTarget;
 
   @override
   void initState() {
     super.initState();
     itemController = TextEditingController();
+    leaseItemController = TextEditingController();
     placeController = TextEditingController();
     timeTextController = TextEditingController();
     trackingNumberController = TextEditingController()
@@ -92,6 +102,7 @@ class _EditOrderPageState extends State<EditOrderPage> {
       });
 
     itemFocusNode.addListener(_onFocusChange);
+    leaseItemFocusNode.addListener(_onFocusChange);
 
     if (!kIsWeb) {
       _speech = stt.SpeechToText();
@@ -138,8 +149,8 @@ class _EditOrderPageState extends State<EditOrderPage> {
           .order('sort_order', ascending: true)
           .order('id', ascending: true);
 
-      final Map<String, Map<String, dynamic>> uniqueByName = {};
-      for (final row in List<Map<String, dynamic>>.from(res)) {
+      final Map<String, JsonMap> uniqueByName = {};
+      for (final row in (res as List).map((e) => JsonMap.from(e as Map))) {
         final name = row['name']?.toString().trim() ?? '';
         if (name.isNotEmpty && !uniqueByName.containsKey(name)) {
           uniqueByName[name] = {
@@ -175,6 +186,7 @@ class _EditOrderPageState extends State<EditOrderPage> {
 
   // ★ 外部の追跡サイトを開く
   Future<void> _openTrackingUrl(String rawUrl) async {
+    if (widget.isReadOnly) return;
     final trimmed = rawUrl.trim();
     if (trimmed.isEmpty) return;
 
@@ -201,6 +213,7 @@ class _EditOrderPageState extends State<EditOrderPage> {
 
   // ★ 追跡番号・備考欄の内容をクリップボードへコピー
   Future<void> _copyTrackingNumber() async {
+    if (widget.isReadOnly) return;
     final text = trackingNumberController.text.trim();
     if (text.isEmpty) return;
 
@@ -231,6 +244,26 @@ class _EditOrderPageState extends State<EditOrderPage> {
     }
     if (numberTrimmed.isNotEmpty) {
       buffer.write('\n追跡番号：\n$numberTrimmed');
+    }
+    return buffer.toString();
+  }
+
+  // ★ リース品名が入っている場合は、悩み中のチェック有無に関わらず「あり／なし」を通知へ含める
+  String _buildItemsNotificationBlock({
+    required String saleItem,
+    required String leaseItem,
+    required bool unsureSale,
+  }) {
+    final buffer = StringBuffer();
+    final trimmedLease = leaseItem.trim();
+    final hasLease = trimmedLease.isNotEmpty;
+
+    buffer.write('\n販売品名：$saleItem');
+    if (hasLease) {
+      buffer.write('\nリース品名：$trimmedLease');
+    }
+    if (hasLease || unsureSale) {
+      buffer.write('\nレンタルか販売で悩み中：${unsureSale ? 'あり' : 'なし'}');
     }
     return buffer.toString();
   }
@@ -291,33 +324,36 @@ class _EditOrderPageState extends State<EditOrderPage> {
         return;
       }
 
-      if (res['operation_type'] == 'DELETE') {
+      if (!widget.isReadOnly && res['operation_type'] == 'DELETE') {
         if (mounted) {
           await _showAlreadyDeletedDialog('このデータは既に他のユーザーによってキャンセル（削除）されています。');
         }
         return;
       }
 
-      originalOrder = res;
-      currentStatus = res['status'] ?? 1;
+      final orderRow = JsonMap.from(res);
+      originalOrder = orderRow;
+      currentStatus = orderRow['status'] ?? 1;
       initialStatus = currentStatus;
 
-      if (res['date'] != null) {
-        orderDate = DateTime.tryParse(res['date']);
+      if (orderRow['date'] != null) {
+        orderDate = DateTime.tryParse(orderRow['date'].toString());
       }
-      if (res['due'] != null) {
-        dueDate = DateTime.tryParse(res['due']);
+      if (orderRow['due'] != null) {
+        dueDate = DateTime.tryParse(orderRow['due'].toString());
       }
 
-      isFast = res['fast'] ?? false;
-      isPickup = res['pickup'] ?? false;
-      final deliveryVal = res['delivery'] ?? '';
+      isFast = orderRow['fast'] ?? false;
+      isPickup = orderRow['pickup'] ?? false;
+      final deliveryVal = orderRow['delivery'] ?? '';
       isDelivery = deliveryVal.toString().isNotEmpty;
+      isUnsureSale = orderRow['is_unsure_sale'] == true;
 
-      itemController.text = res['item'] ?? '';
-      placeController.text = res['place'] ?? '';
+      itemController.text = orderRow['item']?.toString() ?? '';
+      leaseItemController.text = orderRow['lease_item']?.toString() ?? '';
+      placeController.text = orderRow['place']?.toString() ?? '';
 
-      final savedCompany = res['shipping_company']?.toString().trim();
+      final savedCompany = orderRow['shipping_company']?.toString().trim();
       if (savedCompany != null && savedCompany.isNotEmpty) {
         final exists = shippingCompanies.any((c) => c['name'] == savedCompany);
         if (!exists) {
@@ -330,20 +366,20 @@ class _EditOrderPageState extends State<EditOrderPage> {
       } else {
         selectedShippingCompany = null;
       }
-      trackingNumberController.text = res['tracking_number'] ?? '';
+      trackingNumberController.text = orderRow['tracking_number']?.toString() ?? '';
 
-      final dueTimeType = res['due_time_type'] ?? '';
+      final dueTimeType = orderRow['due_time_type']?.toString() ?? '';
       if (dueTimeType.isNotEmpty) {
         final parts = dueTimeType.split(', ');
         for (var p in parts) {
           selectedTimeOptions.add(p);
         }
       }
-      timeTextController.text = res['due_time'] ?? '';
+      timeTextController.text = orderRow['due_time']?.toString() ?? '';
 
       _parseExistingAttachments(
-        res['attachment_url']?.toString(),
-        res['attachment_name']?.toString(),
+        orderRow['attachment_url']?.toString(),
+        orderRow['attachment_name']?.toString(),
       );
       _newSelectedFiles.clear();
 
@@ -379,25 +415,38 @@ class _EditOrderPageState extends State<EditOrderPage> {
     );
   }
 
+  void _stopSpeechRecognition() {
+    if (kIsWeb) {
+      WebSpeechHelper.stop();
+    } else {
+      _speech.stop();
+    }
+    if (mounted) {
+      setState(() {
+        _isListening = false;
+        _listeningTarget = null;
+      });
+    }
+  }
+
   void _onFocusChange() {
-    if (!itemFocusNode.hasFocus && _isListening) {
-      if (kIsWeb) {
-        WebSpeechHelper.stop();
-      } else {
-        _speech.stop();
-      }
-      setState(() => _isListening = false);
+    final bool hasAnyFocus = itemFocusNode.hasFocus || leaseItemFocusNode.hasFocus;
+    if (!hasAnyFocus && _isListening) {
+      _stopSpeechRecognition();
     }
   }
 
   @override
   void dispose() {
     itemFocusNode.removeListener(_onFocusChange);
+    leaseItemFocusNode.removeListener(_onFocusChange);
     itemController.dispose();
+    leaseItemController.dispose();
     placeController.dispose();
     timeTextController.dispose();
     trackingNumberController.dispose();
     itemFocusNode.dispose();
+    leaseItemFocusNode.dispose();
     super.dispose();
   }
 
@@ -441,36 +490,65 @@ class _EditOrderPageState extends State<EditOrderPage> {
     return rawTime;
   }
 
-  void _insertTextAtCursor(String insertedText, int start, int end, String baseText) {
+  void _insertTextAtCursor(
+    TextEditingController targetController,
+    String insertedText,
+    int start,
+    int end,
+    String baseText,
+  ) {
     final textBefore = baseText.substring(0, start);
     final textAfter = baseText.substring(end);
     final newText = '$textBefore$insertedText$textAfter';
     final newCursorPos = start + insertedText.length;
 
-    itemController.value = TextEditingValue(
+    targetController.value = TextEditingValue(
       text: newText,
       selection: TextSelection.collapsed(offset: newCursorPos),
     );
   }
 
-  void _listen() async {
-    itemFocusNode.requestFocus();
-    final currentText = itemController.text;
-    final selection = itemController.selection;
+  void _listenForTarget(String targetKey) async {
+    if (widget.isReadOnly) return;
+    final bool isLease = targetKey == 'lease';
+    final TextEditingController targetController =
+        isLease ? leaseItemController : itemController;
+    final FocusNode targetFocusNode =
+        isLease ? leaseItemFocusNode : itemFocusNode;
+
+    targetFocusNode.requestFocus();
+    final currentText = targetController.text;
+    final selection = targetController.selection;
     final start = selection.start >= 0 ? selection.start : currentText.length;
     final end = selection.end >= 0 ? selection.end : currentText.length;
 
-    if (!_isListening) {
+    if (!_isListening || _listeningTarget != targetKey) {
+      if (_isListening) {
+        if (kIsWeb) {
+          WebSpeechHelper.stop();
+        } else {
+          _speech.stop();
+        }
+      }
+
       if (kIsWeb) {
-        setState(() => _isListening = true);
+        setState(() {
+          _isListening = true;
+          _listeningTarget = targetKey;
+        });
         WebSpeechHelper.start(
           onResult: (text) {
-            if (mounted) {
-              setState(() => _insertTextAtCursor(text, start, end, currentText));
+            if (mounted && _isListening && _listeningTarget == targetKey) {
+              setState(() => _insertTextAtCursor(targetController, text, start, end, currentText));
             }
           },
           onError: (err) {
-            if (mounted) setState(() => _isListening = false);
+            if (mounted) {
+              setState(() {
+                _isListening = false;
+                _listeningTarget = null;
+              });
+            }
           },
         );
         return;
@@ -484,17 +562,30 @@ class _EditOrderPageState extends State<EditOrderPage> {
 
       bool available = await _speech.initialize(
         onError: (val) {
-          if (mounted) setState(() => _isListening = false);
+          if (mounted) {
+            setState(() {
+              _isListening = false;
+              _listeningTarget = null;
+            });
+          }
         },
         onStatus: (val) {
           if (val == 'done' || val == 'notListening') {
-            if (mounted) setState(() => _isListening = false);
+            if (mounted) {
+              setState(() {
+                _isListening = false;
+                _listeningTarget = null;
+              });
+            }
           }
         },
       );
 
       if (available) {
-        setState(() => _isListening = true);
+        setState(() {
+          _isListening = true;
+          _listeningTarget = targetKey;
+        });
         _speech.listen(
           localeId: 'ja_JP',
           listenFor: const Duration(seconds: 30),
@@ -503,21 +594,19 @@ class _EditOrderPageState extends State<EditOrderPage> {
           cancelOnError: true,
           listenMode: stt.ListenMode.dictation,
           onResult: (val) {
-            setState(() => _insertTextAtCursor(val.recognizedWords, start, end, currentText));
+            if (mounted && _isListening && _listeningTarget == targetKey) {
+              setState(() => _insertTextAtCursor(targetController, val.recognizedWords, start, end, currentText));
+            }
           },
         );
       }
     } else {
-      if (kIsWeb) {
-        WebSpeechHelper.stop();
-      } else {
-        _speech.stop();
-      }
-      setState(() => _isListening = false);
+      _stopSpeechRecognition();
     }
   }
 
   Future<void> selectDate(BuildContext context, bool isOrderDate) async {
+    if (widget.isReadOnly) return;
     final now = DateTime.now();
     final DateTime minDate = isOrderDate
         ? DateTime(2020)
@@ -548,6 +637,7 @@ class _EditOrderPageState extends State<EditOrderPage> {
   }
 
   void _toggleTimeOption(String label) {
+    if (widget.isReadOnly) return;
     setState(() {
       if (selectedTimeOptions.contains(label)) {
         selectedTimeOptions.remove(label);
@@ -638,6 +728,7 @@ class _EditOrderPageState extends State<EditOrderPage> {
   }
 
   Future<void> _openAttachment(String url, String fileName) async {
+    if (widget.isReadOnly) return;
     if (!_isPreviewable(fileName)) {
       await _showMessageDialog(
         'プレビュー',
@@ -670,6 +761,7 @@ class _EditOrderPageState extends State<EditOrderPage> {
   }
 
   Future<void> _downloadAttachment(String url, String fileName) async {
+    if (widget.isReadOnly) return;
     try {
       final baseUri = Uri.parse(url.trim());
       final newParams = Map<String, String>.from(baseUri.queryParameters);
@@ -725,6 +817,7 @@ class _EditOrderPageState extends State<EditOrderPage> {
   }
 
   Future<void> _replaceExistingAttachmentAt(int index, StateSetter setDialogState) async {
+    if (widget.isReadOnly) return;
     try {
       final result = await FilePicker.platform.pickFiles(
         allowMultiple: false,
@@ -751,6 +844,7 @@ class _EditOrderPageState extends State<EditOrderPage> {
   }
 
   Future<void> _replaceNewAttachmentAt(int index, StateSetter setDialogState) async {
+    if (widget.isReadOnly) return;
     try {
       final result = await FilePicker.platform.pickFiles(
         allowMultiple: false,
@@ -776,6 +870,7 @@ class _EditOrderPageState extends State<EditOrderPage> {
   }
 
   Future<void> _addMultipleAttachments(StateSetter setDialogState) async {
+    if (widget.isReadOnly) return;
     final remaining = maxAttachmentCount - _totalAttachmentCount;
     if (remaining <= 0) {
       if (context.mounted) {
@@ -858,6 +953,7 @@ class _EditOrderPageState extends State<EditOrderPage> {
   }
 
   Future<void> _showAttachmentDialog() async {
+    if (widget.isReadOnly) return;
     final bool isMobile = _isMobileDevice(context);
 
     showDialog(
@@ -1123,13 +1219,15 @@ class _EditOrderPageState extends State<EditOrderPage> {
       }
     }
 
-    List<Map<String, dynamic>> matchedManagers = [];
+    JsonList matchedManagers = [];
     if (matchedManagerIds.isNotEmpty) {
       final managersRes = await supabase
           .from('messaging_managers')
           .select()
           .inFilter('id', matchedManagerIds.toList());
-      matchedManagers = List<Map<String, dynamic>>.from(managersRes);
+      matchedManagers = (managersRes as List)
+          .map((e) => JsonMap.from(e as Map))
+          .toList();
     }
 
     // 合致する担当者かつ有効ID（空・末尾999以外）のみメンション付与
@@ -1162,6 +1260,7 @@ class _EditOrderPageState extends State<EditOrderPage> {
   }
 
   Future<void> _onCancelPressed() async {
+    if (widget.isReadOnly) return;
     final confirm = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
@@ -1202,20 +1301,31 @@ class _EditOrderPageState extends State<EditOrderPage> {
       }).eq('id', widget.orderId);
 
       if (!widget.isManager) {
-        final siteName = originalOrder?['site'] ?? '';
-        final seq = originalOrder?['site_seq'] ?? '';
+        final siteName = originalOrder?['site']?.toString() ?? '';
+        final seq = originalOrder?['site_seq']?.toString() ?? '';
         final displaySeq = '$seq（キャンセル）';
         final itemName = itemController.text.trim().isNotEmpty
             ? itemController.text.trim()
-            : (originalOrder?['item'] ?? '');
+            : (originalOrder?['item']?.toString() ?? '');
+        final leaseName = leaseItemController.text.trim().isNotEmpty
+            ? leaseItemController.text.trim()
+            : (originalOrder?['lease_item']?.toString().trim() ?? '');
+        final bool unsureFlag =
+            isUnsureSale || (originalOrder?['is_unsure_sale'] == true);
+
         final dueStr = dueDate != null
             ? dueDate!.toString().substring(0, 10)
-            : (originalOrder?['due'] ?? '未指定');
+            : (originalOrder?['due']?.toString() ?? '未指定');
         final dueTimeType = _getTimeOptionText();
         final dueTime = selectedTimeOptions.contains('時刻指定')
             ? _formatTimeString(timeTextController.text.trim())
             : '';
 
+        final itemsBlock = _buildItemsNotificationBlock(
+          saleItem: itemName,
+          leaseItem: leaseName,
+          unsureSale: unsureFlag,
+        );
         final shippingBlock = _buildShippingNotificationBlock(
           shippingCompany: selectedShippingCompany,
           trackingUrl: _getSelectedTrackingUrl(),
@@ -1225,8 +1335,8 @@ class _EditOrderPageState extends State<EditOrderPage> {
         final String notificationBody =
             "現場：$siteName\n"
             "入力者：$displayInputUser\n"
-            "連番：$displaySeq\n"
-            "品名：$itemName\n"
+            "連番：$displaySeq"
+            "$itemsBlock\n"
             "希望納期：$dueStr $dueTimeType $dueTime\n"
             "最短希望：${isFast ? 'あり' : 'なし'}"
             "$shippingBlock\n";
@@ -1256,6 +1366,7 @@ class _EditOrderPageState extends State<EditOrderPage> {
   }
 
   Future<void> updateOrder() async {
+    if (widget.isReadOnly) return;
     if (selectedTimeOptions.contains('時刻指定') && timeTextController.text.trim().isEmpty) {
       final bool? shouldReturn = await showDialog<bool>(
         context: context,
@@ -1376,13 +1487,18 @@ class _EditOrderPageState extends State<EditOrderPage> {
           : (originalOrder?['tracking_number']?.toString() ?? '');
       final String? trackingUrlToSave = _getSelectedTrackingUrl();
 
+      final String saleItemToSave = itemController.text.trim();
+      final String leaseItemToSave = leaseItemController.text.trim();
+
       await supabase.from('orders').update({
         'date': orderDate?.toIso8601String().substring(0, 10),
         'due': dueDate?.toIso8601String().substring(0, 10),
         'due_time_type': dueTimeType,
         'due_time': dueTime,
         'fast': isFast,
-        'item': itemController.text.trim(),
+        'item': saleItemToSave,
+        'lease_item': leaseItemToSave,
+        'is_unsure_sale': isUnsureSale,
         'pickup': isPickup,
         'delivery': isDelivery ? 'あり' : '',
         'place': placeController.text.trim(),
@@ -1399,11 +1515,15 @@ class _EditOrderPageState extends State<EditOrderPage> {
         'updated_at': nowUtcIso,
       }).eq('id', widget.orderId);
 
-      final siteName = originalOrder?['site'] ?? '';
-      final seq = originalOrder?['site_seq'] ?? '';
-      final itemName = itemController.text.trim();
+      final siteName = originalOrder?['site']?.toString() ?? '';
+      final seq = originalOrder?['site_seq']?.toString() ?? '';
       final dueStr = dueDate != null ? dueDate!.toString().substring(0, 10) : '未設定';
 
+      final String itemsBlock = _buildItemsNotificationBlock(
+        saleItem: saleItemToSave,
+        leaseItem: leaseItemToSave,
+        unsureSale: isUnsureSale,
+      );
       final String shippingBlock = _buildShippingNotificationBlock(
         shippingCompany: shippingCompanyToSave,
         trackingUrl: trackingUrlToSave,
@@ -1421,8 +1541,8 @@ class _EditOrderPageState extends State<EditOrderPage> {
         final String notificationBody =
             "現場：$siteName\n"
             "入力者：$displayInputUser\n"
-            "連番：$displaySeq\n"
-            "品名：$itemName\n"
+            "連番：$displaySeq"
+            "$itemsBlock\n"
             "希望納期：$dueStr $dueTimeType $dueTime\n"
             "最短希望：${isFast ? 'あり' : 'なし'}"
             "$shippingBlock"
@@ -1439,8 +1559,8 @@ class _EditOrderPageState extends State<EditOrderPage> {
         final String shippedBody =
             "現場：$siteName\n"
             "入力者：$displayInputUser\n"
-            "連番：$seq\n"
-            "品名：$itemName\n"
+            "連番：$seq"
+            "$itemsBlock\n"
             "希望納期：$dueStr $dueTimeType $dueTime"
             "$shippingBlock\n";
 
@@ -1482,13 +1602,15 @@ class _EditOrderPageState extends State<EditOrderPage> {
 
   @override
   Widget build(BuildContext context) {
-    final siteName = originalOrder?['site'] ?? '';
-    final seq = originalOrder?['site_seq'] ?? '--';
+    final bool isReadOnly = widget.isReadOnly;
+    final siteName = originalOrder?['site']?.toString() ?? '';
+    final seq = originalOrder?['site_seq']?.toString() ?? '--';
 
     final buttonBgColor = _getStatusButtonColor(currentStatus);
     const buttonTextColor = Colors.black;
 
     final String dataLabel = widget.isManager ? '（受注データ）' : '（発注データ）';
+    final String screenModeTitle = isReadOnly ? 'キャンセル済$dataLabel' : '編集$dataLabel';
 
     final bool isMobile = _isMobileDevice(context);
     final displayNames = _allAttachmentDisplayNames;
@@ -1501,7 +1623,7 @@ class _EditOrderPageState extends State<EditOrderPage> {
     return Scaffold(
       backgroundColor: const Color(0xFFE8F0FE),
       appBar: AppBar(
-        backgroundColor: const Color(0xFFEFF5B8),
+        backgroundColor: isReadOnly ? const Color(0xFFE8F5C8) : const Color(0xFFEFF5B8),
         foregroundColor: Colors.black,
         title: Column(
           children: [
@@ -1510,7 +1632,7 @@ class _EditOrderPageState extends State<EditOrderPage> {
               style: const TextStyle(fontSize: 12),
             ),
             Text(
-              '編集$dataLabel',
+              screenModeTitle,
               style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
             ),
           ],
@@ -1519,9 +1641,10 @@ class _EditOrderPageState extends State<EditOrderPage> {
       ),
       body: isLoading || _isSaving
           ? const Center(child: CircularProgressIndicator())
-          : Padding(
+          : SingleChildScrollView(
               padding: const EdgeInsets.all(16.0),
-              child: SingleChildScrollView(
+              child: AbsorbPointer(
+                absorbing: isReadOnly,
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
@@ -1563,7 +1686,7 @@ class _EditOrderPageState extends State<EditOrderPage> {
                                   border: Border.all(color: Colors.grey.shade400),
                                   borderRadius: BorderRadius.circular(4),
                                 ),
-                                child: Text('$seq', style: const TextStyle(fontSize: 15, fontWeight: FontWeight.bold)),
+                                child: Text(seq, style: const TextStyle(fontSize: 15, fontWeight: FontWeight.bold)),
                               ),
                             ],
                           ),
@@ -1576,15 +1699,16 @@ class _EditOrderPageState extends State<EditOrderPage> {
                     const SizedBox(height: 4),
                     TextField(
                       readOnly: true,
+                      enabled: !isReadOnly,
                       controller: TextEditingController(
                         text: orderDate == null ? "" : orderDate!.toString().substring(0, 10),
                       ),
-                      onTap: () => selectDate(context, true),
-                      decoration: const InputDecoration(
-                        border: OutlineInputBorder(),
+                      onTap: isReadOnly ? null : () => selectDate(context, true),
+                      decoration: InputDecoration(
+                        border: const OutlineInputBorder(),
                         filled: true,
-                        fillColor: Colors.white,
-                        contentPadding: EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+                        fillColor: isReadOnly ? Colors.grey[200] : Colors.white,
+                        contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
                       ),
                     ),
                     const SizedBox(height: 16),
@@ -1593,15 +1717,16 @@ class _EditOrderPageState extends State<EditOrderPage> {
                     const SizedBox(height: 4),
                     TextField(
                       readOnly: true,
+                      enabled: !isReadOnly,
                       controller: TextEditingController(
                         text: dueDate == null ? "" : dueDate!.toString().substring(0, 10),
                       ),
-                      onTap: () => selectDate(context, false),
-                      decoration: const InputDecoration(
-                        border: OutlineInputBorder(),
+                      onTap: isReadOnly ? null : () => selectDate(context, false),
+                      decoration: InputDecoration(
+                        border: const OutlineInputBorder(),
                         filled: true,
-                        fillColor: Colors.white,
-                        contentPadding: EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+                        fillColor: isReadOnly ? Colors.grey[200] : Colors.white,
+                        contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
                       ),
                     ),
                     const SizedBox(height: 16),
@@ -1610,12 +1735,12 @@ class _EditOrderPageState extends State<EditOrderPage> {
                       scrollDirection: Axis.horizontal,
                       child: Row(
                         children: [
-                          _buildTimeCheckBox("朝一"),
-                          _buildTimeCheckBox("午前"),
-                          _buildTimeCheckBox("昼一"),
-                          _buildTimeCheckBox("午後"),
-                          _buildTimeCheckBox("終日可"),
-                          _buildTimeCheckBox("時刻指定"),
+                          _buildTimeCheckBox("朝一", isReadOnly),
+                          _buildTimeCheckBox("午前", isReadOnly),
+                          _buildTimeCheckBox("昼一", isReadOnly),
+                          _buildTimeCheckBox("午後", isReadOnly),
+                          _buildTimeCheckBox("終日可", isReadOnly),
+                          _buildTimeCheckBox("時刻指定", isReadOnly),
                         ],
                       ),
                     ),
@@ -1629,13 +1754,14 @@ class _EditOrderPageState extends State<EditOrderPage> {
                             width: 100,
                             child: TextField(
                               controller: timeTextController,
+                              enabled: !isReadOnly,
                               keyboardType: TextInputType.datetime,
-                              decoration: const InputDecoration(
-                                border: OutlineInputBorder(),
-                                contentPadding: EdgeInsets.symmetric(horizontal: 8, vertical: 8),
+                              decoration: InputDecoration(
+                                border: const OutlineInputBorder(),
+                                contentPadding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
                                 hintText: "--:--",
                                 filled: true,
-                                fillColor: Colors.white,
+                                fillColor: isReadOnly ? Colors.grey[200] : Colors.white,
                               ),
                             ),
                           ),
@@ -1649,26 +1775,77 @@ class _EditOrderPageState extends State<EditOrderPage> {
                         const Text("最短希望", style: TextStyle(fontSize: 13)),
                         Checkbox(
                           value: isFast,
-                          onChanged: (v) => setState(() => isFast = v!),
+                          onChanged: isReadOnly ? null : (v) => setState(() => isFast = v!),
                         ),
                       ],
                     ),
 
-                    const Text("品名", style: TextStyle(fontSize: 13, color: Colors.black87)),
+                    const Text("販売品名", style: TextStyle(fontSize: 13, color: Colors.black87)),
                     const SizedBox(height: 4),
                     TextField(
                       controller: itemController,
                       focusNode: itemFocusNode,
+                      enabled: !isReadOnly,
                       maxLines: null,
                       keyboardType: TextInputType.multiline,
                       decoration: InputDecoration(
                         border: const OutlineInputBorder(),
                         filled: true,
-                        fillColor: Colors.white,
+                        fillColor: isReadOnly ? Colors.grey[200] : Colors.white,
                         suffixIcon: IconButton(
-                          icon: Icon(_isListening ? Icons.mic : Icons.mic_none),
-                          color: _isListening ? Colors.red : Colors.grey,
-                          onPressed: _listen,
+                          icon: Icon(
+                            (_isListening && _listeningTarget == 'sale')
+                                ? Icons.mic
+                                : Icons.mic_none,
+                          ),
+                          color: (_isListening && _listeningTarget == 'sale')
+                              ? Colors.red
+                              : Colors.grey,
+                          onPressed: isReadOnly ? null : () => _listenForTarget('sale'),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 14),
+
+                    Row(
+                      crossAxisAlignment: CrossAxisAlignment.center,
+                      children: [
+                        const Expanded(
+                          child: Text(
+                            "リース品名 ：レンタルか販売で、悩んだら右の箱に☑を入れて下さい",
+                            style: TextStyle(fontSize: 13, color: Colors.black87),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Checkbox(
+                          value: isUnsureSale,
+                          onChanged: isReadOnly
+                              ? null
+                              : (v) => setState(() => isUnsureSale = v ?? false),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 4),
+                    TextField(
+                      controller: leaseItemController,
+                      focusNode: leaseItemFocusNode,
+                      enabled: !isReadOnly,
+                      maxLines: null,
+                      keyboardType: TextInputType.multiline,
+                      decoration: InputDecoration(
+                        border: const OutlineInputBorder(),
+                        filled: true,
+                        fillColor: isReadOnly ? Colors.grey[200] : Colors.white,
+                        suffixIcon: IconButton(
+                          icon: Icon(
+                            (_isListening && _listeningTarget == 'lease')
+                                ? Icons.mic
+                                : Icons.mic_none,
+                          ),
+                          color: (_isListening && _listeningTarget == 'lease')
+                              ? Colors.red
+                              : Colors.grey,
+                          onPressed: isReadOnly ? null : () => _listenForTarget('lease'),
                         ),
                       ),
                     ),
@@ -1679,90 +1856,94 @@ class _EditOrderPageState extends State<EditOrderPage> {
                         const Text("取りに行く"),
                         Checkbox(
                           value: isPickup,
-                          onChanged: (v) async {
-                            if (v != null) {
-                              if (isPickup && !v && placeController.text.trim().isNotEmpty) {
-                                final confirmClear = await showDialog<bool>(
-                                  context: context,
-                                  builder: (ctx) => AlertDialog(
-                                    title: const Text('確認'),
-                                    content: const Text('場所の内容が残っています。削除してよろしいですか'),
-                                    actions: [
-                                      TextButton(
-                                        onPressed: () => Navigator.pop(ctx, false),
-                                        child: const Text('いいえ'),
-                                      ),
-                                      TextButton(
-                                        onPressed: () => Navigator.pop(ctx, true),
-                                        child: const Text('はい'),
-                                      ),
-                                    ],
-                                  ),
-                                );
+                          onChanged: isReadOnly
+                              ? null
+                              : (v) async {
+                                  if (v != null) {
+                                    if (isPickup && !v && placeController.text.trim().isNotEmpty) {
+                                      final confirmClear = await showDialog<bool>(
+                                        context: context,
+                                        builder: (ctx) => AlertDialog(
+                                          title: const Text('確認'),
+                                          content: const Text('場所の内容が残っています。削除してよろしいですか'),
+                                          actions: [
+                                            TextButton(
+                                              onPressed: () => Navigator.pop(ctx, false),
+                                              child: const Text('いいえ'),
+                                            ),
+                                            TextButton(
+                                              onPressed: () => Navigator.pop(ctx, true),
+                                              child: const Text('はい'),
+                                            ),
+                                          ],
+                                        ),
+                                      );
 
-                                if (confirmClear == true) {
-                                  setState(() {
-                                    placeController.clear();
-                                    isPickup = false;
-                                    isDelivery = true;
-                                  });
-                                } else {
-                                  return;
-                                }
-                              } else {
-                                setState(() {
-                                  isPickup = v;
-                                  if (isPickup) isDelivery = false;
-                                });
-                              }
-                            }
-                          },
+                                      if (confirmClear == true) {
+                                        setState(() {
+                                          placeController.clear();
+                                          isPickup = false;
+                                          isDelivery = true;
+                                        });
+                                      } else {
+                                        return;
+                                      }
+                                    } else {
+                                      setState(() {
+                                        isPickup = v;
+                                        if (isPickup) isDelivery = false;
+                                      });
+                                    }
+                                  }
+                                },
                         ),
                         const SizedBox(width: 24),
                         const Text("配達"),
                         Checkbox(
                           value: isDelivery,
-                          onChanged: (v) async {
-                            if (v != null) {
-                              if (isPickup && placeController.text.trim().isNotEmpty && v) {
-                                final confirmClear = await showDialog<bool>(
-                                  context: context,
-                                  builder: (ctx) => AlertDialog(
-                                    title: const Text('確認'),
-                                    content: const Text('場所の内容が残っています。削除してよろしいですか'),
-                                    actions: [
-                                      TextButton(
-                                        onPressed: () => Navigator.pop(ctx, false),
-                                        child: const Text('いいえ'),
-                                      ),
-                                      TextButton(
-                                        onPressed: () => Navigator.pop(ctx, true),
-                                        child: const Text('はい'),
-                                      ),
-                                    ],
-                                  ),
-                                );
+                          onChanged: isReadOnly
+                              ? null
+                              : (v) async {
+                                  if (v != null) {
+                                    if (isPickup && placeController.text.trim().isNotEmpty && v) {
+                                      final confirmClear = await showDialog<bool>(
+                                        context: context,
+                                        builder: (ctx) => AlertDialog(
+                                          title: const Text('確認'),
+                                          content: const Text('場所の内容が残っています。削除してよろしいですか'),
+                                          actions: [
+                                            TextButton(
+                                              onPressed: () => Navigator.pop(ctx, false),
+                                              child: const Text('いいえ'),
+                                            ),
+                                            TextButton(
+                                              onPressed: () => Navigator.pop(ctx, true),
+                                              child: const Text('はい'),
+                                            ),
+                                          ],
+                                        ),
+                                      );
 
-                                if (confirmClear == true) {
-                                  setState(() {
-                                    placeController.clear();
-                                    isPickup = false;
-                                    isDelivery = true;
-                                  });
-                                } else {
-                                  return;
-                                }
-                              } else {
-                                setState(() {
-                                  isDelivery = v;
-                                  if (isDelivery) {
-                                    isPickup = false;
-                                    placeController.clear();
+                                      if (confirmClear == true) {
+                                        setState(() {
+                                          placeController.clear();
+                                          isPickup = false;
+                                          isDelivery = true;
+                                        });
+                                      } else {
+                                        return;
+                                      }
+                                    } else {
+                                      setState(() {
+                                        isDelivery = v;
+                                        if (isDelivery) {
+                                          isPickup = false;
+                                          placeController.clear();
+                                        }
+                                      });
+                                    }
                                   }
-                                });
-                              }
-                            }
-                          },
+                                },
                         ),
                       ],
                     ),
@@ -1772,12 +1953,12 @@ class _EditOrderPageState extends State<EditOrderPage> {
                     const SizedBox(height: 4),
                     TextField(
                       controller: placeController,
-                      enabled: isPickup,
+                      enabled: !isReadOnly && isPickup,
                       maxLines: null,
                       decoration: InputDecoration(
                         border: const OutlineInputBorder(),
                         filled: true,
-                        fillColor: isPickup ? Colors.white : Colors.grey[200],
+                        fillColor: (!isReadOnly && isPickup) ? Colors.white : Colors.grey[200],
                       ),
                     ),
                     const SizedBox(height: 16),
@@ -1785,7 +1966,7 @@ class _EditOrderPageState extends State<EditOrderPage> {
                     Container(
                       padding: const EdgeInsets.all(12),
                       decoration: BoxDecoration(
-                        color: widget.isManager ? Colors.white : Colors.grey[100],
+                        color: (!isReadOnly && widget.isManager) ? Colors.white : Colors.grey[100],
                         border: Border.all(color: Colors.grey.shade400),
                         borderRadius: BorderRadius.circular(8),
                       ),
@@ -1818,7 +1999,7 @@ class _EditOrderPageState extends State<EditOrderPage> {
                             decoration: InputDecoration(
                               border: const OutlineInputBorder(),
                               filled: true,
-                              fillColor: widget.isManager ? Colors.white : Colors.grey[200],
+                              fillColor: (!isReadOnly && widget.isManager) ? Colors.white : Colors.grey[200],
                               contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
                             ),
                             hint: const Text('未選択'),
@@ -1835,7 +2016,7 @@ class _EditOrderPageState extends State<EditOrderPage> {
                                 );
                               }),
                             ],
-                            onChanged: widget.isManager
+                            onChanged: (!isReadOnly && widget.isManager)
                                 ? (val) => setState(() => selectedShippingCompany = val)
                                 : null,
                           ),
@@ -1846,7 +2027,7 @@ class _EditOrderPageState extends State<EditOrderPage> {
                             const Text('追跡URL', style: TextStyle(fontSize: 12, color: Colors.black87)),
                             const SizedBox(height: 4),
                             InkWell(
-                              onTap: () => _openTrackingUrl(activeTrackingUrl),
+                              onTap: isReadOnly ? null : () => _openTrackingUrl(activeTrackingUrl),
                               borderRadius: BorderRadius.circular(4),
                               child: Container(
                                 width: double.infinity,
@@ -1887,7 +2068,7 @@ class _EditOrderPageState extends State<EditOrderPage> {
                               const Text('追跡番号・備考', style: TextStyle(fontSize: 12, color: Colors.black87)),
                               if (hasTrackingText)
                                 TextButton.icon(
-                                  onPressed: _copyTrackingNumber,
+                                  onPressed: isReadOnly ? null : _copyTrackingNumber,
                                   icon: const Icon(Icons.copy, size: 15),
                                   label: const Text('コピー', style: TextStyle(fontSize: 12)),
                                   style: TextButton.styleFrom(
@@ -1901,15 +2082,15 @@ class _EditOrderPageState extends State<EditOrderPage> {
                           const SizedBox(height: 4),
                           TextField(
                             controller: trackingNumberController,
-                            enabled: widget.isManager,
+                            enabled: !isReadOnly && widget.isManager,
                             maxLines: null,
                             keyboardType: TextInputType.multiline,
                             decoration: InputDecoration(
                               border: const OutlineInputBorder(),
                               filled: true,
-                              fillColor: widget.isManager ? Colors.white : Colors.grey[200],
+                              fillColor: (!isReadOnly && widget.isManager) ? Colors.white : Colors.grey[200],
                               contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-                              hintText: widget.isManager ? '送り状番号や備考などを入力（改行可能）' : '',
+                              hintText: (!isReadOnly && widget.isManager) ? '送り状番号や備考などを入力（改行可能）' : '',
                             ),
                           ),
                         ],
@@ -1920,7 +2101,7 @@ class _EditOrderPageState extends State<EditOrderPage> {
                     Container(
                       padding: const EdgeInsets.all(12),
                       decoration: BoxDecoration(
-                        color: Colors.white,
+                        color: isReadOnly ? Colors.grey[100] : Colors.white,
                         border: Border.all(color: Colors.grey.shade400),
                         borderRadius: BorderRadius.circular(8),
                       ),
@@ -1935,7 +2116,7 @@ class _EditOrderPageState extends State<EditOrderPage> {
                                 style: TextStyle(fontSize: 13, fontWeight: FontWeight.bold),
                               ),
                               ElevatedButton.icon(
-                                onPressed: _showAttachmentDialog,
+                                onPressed: isReadOnly ? null : _showAttachmentDialog,
                                 icon: const Icon(Icons.attach_file, size: 16),
                                 label: Text(hasAnyFile ? '変更' : '添付'),
                                 style: ElevatedButton.styleFrom(
@@ -1971,7 +2152,7 @@ class _EditOrderPageState extends State<EditOrderPage> {
                                       tooltip: 'プレビュー',
                                       constraints: const BoxConstraints(),
                                       padding: const EdgeInsets.symmetric(horizontal: 6),
-                                      onPressed: () => _openAttachment(item.url, item.name),
+                                      onPressed: isReadOnly ? null : () => _openAttachment(item.url, item.name),
                                     ),
                                     if (!isMobile)
                                       IconButton(
@@ -1979,7 +2160,7 @@ class _EditOrderPageState extends State<EditOrderPage> {
                                         tooltip: 'ダウンロード',
                                         constraints: const BoxConstraints(),
                                         padding: const EdgeInsets.only(left: 4),
-                                        onPressed: () => _downloadAttachment(item.url, item.name),
+                                        onPressed: isReadOnly ? null : () => _downloadAttachment(item.url, item.name),
                                       ),
                                   ],
                                 ),
@@ -2013,7 +2194,7 @@ class _EditOrderPageState extends State<EditOrderPage> {
                             disabledBackgroundColor: buttonBgColor,
                             disabledForegroundColor: buttonTextColor,
                           ),
-                          onPressed: widget.isManager
+                          onPressed: (!isReadOnly && widget.isManager)
                               ? () {
                                   setState(() {
                                     if (currentStatus == 1) {
@@ -2045,7 +2226,7 @@ class _EditOrderPageState extends State<EditOrderPage> {
                                 backgroundColor: Colors.amber,
                                 foregroundColor: Colors.black,
                               ),
-                              onPressed: _onCancelPressed,
+                              onPressed: isReadOnly ? null : _onCancelPressed,
                               child: const Text('キャンセル', style: TextStyle(fontWeight: FontWeight.bold)),
                             ),
                           ),
@@ -2060,7 +2241,7 @@ class _EditOrderPageState extends State<EditOrderPage> {
                                 backgroundColor: const Color(0xFFEEDDFF),
                                 foregroundColor: Colors.purple[900],
                               ),
-                              onPressed: updateOrder,
+                              onPressed: isReadOnly ? null : updateOrder,
                               child: const Text('保存する', style: TextStyle(fontWeight: FontWeight.bold)),
                             ),
                           ),
@@ -2074,7 +2255,7 @@ class _EditOrderPageState extends State<EditOrderPage> {
     );
   }
 
-  Widget _buildTimeCheckBox(String label) {
+  Widget _buildTimeCheckBox(String label, bool isReadOnly) {
     return Padding(
       padding: const EdgeInsets.only(right: 8.0),
       child: Column(
@@ -2082,7 +2263,7 @@ class _EditOrderPageState extends State<EditOrderPage> {
           Text(label, style: const TextStyle(fontSize: 12)),
           Checkbox(
             value: selectedTimeOptions.contains(label),
-            onChanged: (v) => _toggleTimeOption(label),
+            onChanged: isReadOnly ? null : (v) => _toggleTimeOption(label),
           ),
         ],
       ),

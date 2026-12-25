@@ -6,7 +6,7 @@ import 'return_list_page.dart';
 import 'repair_list_page.dart';
 
 class SearchPage extends StatefulWidget {
-  const SearchPage({Key? key}) : super(key: key);
+  const SearchPage({super.key});
 
   @override
   State<SearchPage> createState() => _SearchPageState();
@@ -25,7 +25,8 @@ class _SearchPageState extends State<SearchPage> {
   DateTime? _orderDueDateFrom;
   DateTime? _orderDueDateTo;
   bool _orderAsap = false;
-  int _orderLikeFilterMode = 0; // 0: 全て, 1: 確認中, 2: 手配完了, 3: 発送完了
+  bool _orderRentalUnsure = false;
+  int _orderLikeFilterMode = 0; // 0: 全て, 1: 確認中, 2: 手配完了, 3: 発送完了, 4: キャンセル済
   final TextEditingController _orderItemController = TextEditingController();
 
   // --- 返却の検索条件 ---
@@ -35,7 +36,7 @@ class _SearchPageState extends State<SearchPage> {
   DateTime? _returnEndDateFrom;
   DateTime? _returnEndDateTo;
   bool _returnAsap = false;
-  int _returnLikeFilterMode = 0; // 0: 全て, 1: 手配完了, 2: 確認中
+  int _returnLikeFilterMode = 0; // 0: 全て, 1: 確認中, 2: 手配完了, 3: キャンセル済
   final TextEditingController _returnItemController = TextEditingController();
 
   // --- 故障／交換の検索条件 ---
@@ -45,7 +46,7 @@ class _SearchPageState extends State<SearchPage> {
   DateTime? _repairPreferredDateFrom;
   DateTime? _repairPreferredDateTo;
   bool _repairAsap = false;
-  int _repairLikeFilterMode = 0; // 0: 全て, 1: 手配完了, 2: 確認中
+  int _repairLikeFilterMode = 0; // 0: 全て, 1: 確認中, 2: 手配完了, 3: キャンセル済
   final TextEditingController _repairItemController = TextEditingController();
 
   @override
@@ -71,6 +72,7 @@ class _SearchPageState extends State<SearchPage> {
       _orderDueDateFrom = null;
       _orderDueDateTo = null;
       _orderAsap = false;
+      _orderRentalUnsure = false;
       _orderLikeFilterMode = 0;
       _orderItemController.clear();
 
@@ -121,15 +123,25 @@ class _SearchPageState extends State<SearchPage> {
     }
   }
 
-  Future<DateTime?> _selectDate(BuildContext context, DateTime? initialDate) async {
-    final DateTime? picked = await showDatePicker(
+  Future<DateTimeRange?> _selectDateRange(
+    BuildContext context,
+    DateTime? fromDate,
+    DateTime? toDate,
+  ) async {
+    final DateTime now = DateTime.now();
+    final DateTime start = fromDate ?? toDate ?? now;
+    DateTime end = toDate ?? fromDate ?? now;
+    if (end.isBefore(start)) {
+      end = start;
+    }
+
+    return showDateRangePicker(
       context: context,
-      initialDate: initialDate ?? DateTime.now(),
       firstDate: DateTime(2020),
       lastDate: DateTime(2030),
+      initialDateRange: DateTimeRange(start: start, end: end),
       locale: const Locale('ja', 'JP'),
     );
-    return picked;
   }
 
   dynamic _applyDateFilter(dynamic query, String columnName, DateTime? from, DateTime? to) {
@@ -175,13 +187,19 @@ class _SearchPageState extends State<SearchPage> {
       query = query.eq('fast', true);
     }
 
-    // 0: 全て, 1: 確認中, 2: 手配完了 (status=3), 3: 発送完了 (status=5)
+    if (_orderRentalUnsure) {
+      query = query.eq('is_unsure_sale', true);
+    }
+
+    // 0: 全て, 1: 確認中, 2: 手配完了 (status=3), 3: 発送完了 (status=5), 4: キャンセル済
     if (_orderLikeFilterMode == 1) {
       query = query.neq('status', 3).neq('status', 5);
     } else if (_orderLikeFilterMode == 2) {
       query = query.eq('status', 3);
     } else if (_orderLikeFilterMode == 3) {
       query = query.eq('status', 5);
+    } else if (_orderLikeFilterMode == 4) {
+      query = query.eq('operation_type', 'DELETE');
     }
 
     query = _applyItemOrFilter(query, _orderItemController.text);
@@ -218,10 +236,13 @@ class _SearchPageState extends State<SearchPage> {
       query = query.eq('fast', true);
     }
 
+    // 0: 全て, 1: 確認中, 2: 手配完了 (status=3), 3: キャンセル済
     if (_returnLikeFilterMode == 1) {
-      query = query.eq('status', 3);
-    } else if (_returnLikeFilterMode == 2) {
       query = query.neq('status', 3);
+    } else if (_returnLikeFilterMode == 2) {
+      query = query.eq('status', 3);
+    } else if (_returnLikeFilterMode == 3) {
+      query = query.eq('operation_type', 'DELETE');
     }
 
     query = _applyItemOrFilter(query, _returnItemController.text);
@@ -255,10 +276,13 @@ class _SearchPageState extends State<SearchPage> {
       query = query.eq('fast', true);
     }
 
+    // 0: 全て, 1: 確認中, 2: 手配完了 (status=3), 3: キャンセル済
     if (_repairLikeFilterMode == 1) {
-      query = query.eq('status', 3);
-    } else if (_repairLikeFilterMode == 2) {
       query = query.neq('status', 3);
+    } else if (_repairLikeFilterMode == 2) {
+      query = query.eq('status', 3);
+    } else if (_repairLikeFilterMode == 3) {
+      query = query.eq('operation_type', 'DELETE');
     }
 
     query = _applyItemOrFilter(query, _repairItemController.text);
@@ -280,54 +304,181 @@ class _SearchPageState extends State<SearchPage> {
     _resetFields();
   }
 
-  // ★ 受注用 状態切替ボタン（全て → 確認中 → 手配完了 → 発送完了）
+  Widget _buildSectionHeader({
+    required String title,
+    required Color labelBgColor,
+    required Color buttonBgColor,
+    required VoidCallback onPressed,
+  }) {
+    return Row(
+      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+      children: [
+        Flexible(
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+            decoration: BoxDecoration(
+              color: labelBgColor,
+              borderRadius: BorderRadius.circular(4),
+            ),
+            child: FittedBox(
+              fit: BoxFit.scaleDown,
+              alignment: Alignment.centerLeft,
+              child: Text(
+                title,
+                style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 15),
+                softWrap: false,
+              ),
+            ),
+          ),
+        ),
+        const SizedBox(width: 8),
+        ElevatedButton(
+          onPressed: onPressed,
+          style: ElevatedButton.styleFrom(
+            backgroundColor: buttonBgColor,
+            foregroundColor: Colors.black,
+            shape: const StadiumBorder(),
+            elevation: 1,
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+          ),
+          child: const Text(
+            '検索開始',
+            style: TextStyle(fontWeight: FontWeight.bold),
+            softWrap: false,
+          ),
+        ),
+      ],
+    );
+  }
+
+  // ★ 受注用 状態切替ボタン（全て → 確認中 → 手配完了 → 発送完了 → キャンセル済）
   Widget _buildOrderLikeFilterButton(int currentMode, VoidCallback onTap, Color borderColor) {
-    final labels = ['状態: 全て', '状態: 確認中', '状態: 手配完了', '状態: 発送完了'];
+    final labels = [
+      '状態: 全て',
+      '状態: 確認中',
+      '状態: 手配完了',
+      '状態: 発送完了',
+      'キャンセル済',
+    ];
     final colors = [
       Colors.white,
       Colors.grey.shade200,
       Colors.amber.shade100,
       const Color(0xFFE1BEE7),
+      const Color(0xFFF8D2D7),
+    ];
+    final textColors = [
+      Colors.black87,
+      Colors.black87,
+      Colors.black87,
+      Colors.black87,
+      const Color(0xFFDD213A),
     ];
 
     return InkWell(
       onTap: onTap,
       child: Container(
         height: 36,
-        padding: const EdgeInsets.symmetric(horizontal: 12),
+        padding: const EdgeInsets.symmetric(horizontal: 8),
         decoration: BoxDecoration(
           color: colors[currentMode],
           borderRadius: BorderRadius.circular(18),
-          border: Border.all(color: borderColor, width: 1.5),
+          border: Border.all(
+            color: currentMode == 4 ? const Color(0xFFDD213A) : borderColor,
+            width: 1.5,
+          ),
         ),
         alignment: Alignment.center,
-        child: Text(
-          labels[currentMode],
-          style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Colors.black87),
+        child: FittedBox(
+          fit: BoxFit.scaleDown,
+          child: Text(
+            labels[currentMode],
+            style: TextStyle(
+              fontSize: 12,
+              fontWeight: FontWeight.bold,
+              color: textColors[currentMode],
+            ),
+          ),
         ),
       ),
     );
   }
 
-  // ★ 返却・故障／交換用 状態切替ボタン（従来通り）
+  // ★ 返却・故障／交換用 状態切替ボタン（全て → 確認中 → 手配完了 → キャンセル済）
   Widget _buildLikeFilterButton(int currentMode, VoidCallback onTap, Color borderColor) {
-    final labels = ['状態: 全て', '状態: 手配完了', '状態: 確認中'];
-    final colors = [Colors.white, Colors.amber.shade100, Colors.grey.shade200];
+    final labels = [
+      '状態: 全て',
+      '状態: 確認中',
+      '状態: 手配完了',
+      'キャンセル済',
+    ];
+    final colors = [
+      Colors.white,
+      Colors.grey.shade200,
+      Colors.amber.shade100,
+      const Color(0xFFF8D2D7),
+    ];
+    final textColors = [
+      Colors.black87,
+      Colors.black87,
+      Colors.black87,
+      const Color(0xFFDD213A),
+    ];
 
     return InkWell(
       onTap: onTap,
       child: Container(
         height: 36,
-        padding: const EdgeInsets.symmetric(horizontal: 12),
+        padding: const EdgeInsets.symmetric(horizontal: 10),
         decoration: BoxDecoration(
           color: colors[currentMode],
           borderRadius: BorderRadius.circular(18),
-          border: Border.all(color: borderColor, width: 1.5),
+          border: Border.all(
+            color: currentMode == 3 ? const Color(0xFFDD213A) : borderColor,
+            width: 1.5,
+          ),
         ),
         alignment: Alignment.center,
-        child: Text(
-          labels[currentMode],
-          style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Colors.black87),
+        child: FittedBox(
+          fit: BoxFit.scaleDown,
+          child: Text(
+            labels[currentMode],
+            style: TextStyle(
+              fontSize: 12,
+              fontWeight: FontWeight.bold,
+              color: textColors[currentMode],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildRentalUnsureButton() {
+    return InkWell(
+      onTap: () => setState(() => _orderRentalUnsure = !_orderRentalUnsure),
+      child: Container(
+        height: 36,
+        padding: const EdgeInsets.symmetric(horizontal: 8),
+        decoration: BoxDecoration(
+          color: _orderRentalUnsure ? const Color(0xFF1565C0) : Colors.white,
+          borderRadius: BorderRadius.circular(18),
+          border: Border.all(
+            color: _orderRentalUnsure ? const Color(0xFF0D47A1) : Colors.lightBlue.shade400,
+            width: 1.5,
+          ),
+        ),
+        alignment: Alignment.center,
+        child: FittedBox(
+          fit: BoxFit.scaleDown,
+          child: Text(
+            'レンタル悩み中',
+            style: TextStyle(
+              fontSize: 12,
+              fontWeight: FontWeight.bold,
+              color: _orderRentalUnsure ? Colors.white : Colors.black87,
+            ),
+          ),
         ),
       ),
     );
@@ -337,11 +488,17 @@ class _SearchPageState extends State<SearchPage> {
     required String labelText,
     required DateTime? fromDate,
     required DateTime? toDate,
-    required Function(DateTime?) onFromChanged,
-    required Function(DateTime?) onToChanged,
+    required void Function(DateTime? newFrom, DateTime? newTo) onRangeChanged,
     required Color labelColor,
   }) {
     final dateFormat = DateFormat('yyyy/MM/dd');
+
+    Future<void> openRangePicker() async {
+      final picked = await _selectDateRange(context, fromDate, toDate);
+      if (picked != null) {
+        onRangeChanged(picked.start, picked.end);
+      }
+    }
 
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 4.0),
@@ -359,10 +516,7 @@ class _SearchPageState extends State<SearchPage> {
               children: [
                 Expanded(
                   child: InkWell(
-                    onTap: () async {
-                      final date = await _selectDate(context, fromDate);
-                      onFromChanged(date);
-                    },
+                    onTap: openRangePicker,
                     child: Container(
                       height: 36,
                       padding: const EdgeInsets.symmetric(horizontal: 8),
@@ -388,7 +542,7 @@ class _SearchPageState extends State<SearchPage> {
                           ),
                           if (fromDate != null)
                             GestureDetector(
-                              onTap: () => onFromChanged(null),
+                              onTap: () => onRangeChanged(null, toDate),
                               child: const Icon(Icons.clear, size: 16, color: Colors.grey),
                             ),
                         ],
@@ -402,10 +556,7 @@ class _SearchPageState extends State<SearchPage> {
                 ),
                 Expanded(
                   child: InkWell(
-                    onTap: () async {
-                      final date = await _selectDate(context, toDate);
-                      onToChanged(date);
-                    },
+                    onTap: openRangePicker,
                     child: Container(
                       height: 36,
                       padding: const EdgeInsets.symmetric(horizontal: 8),
@@ -431,7 +582,7 @@ class _SearchPageState extends State<SearchPage> {
                           ),
                           if (toDate != null)
                             GestureDetector(
-                              onTap: () => onToChanged(null),
+                              onTap: () => onRangeChanged(fromDate, null),
                               child: const Icon(Icons.clear, size: 16, color: Colors.grey),
                             ),
                         ],
@@ -461,13 +612,7 @@ class _SearchPageState extends State<SearchPage> {
       body: _isLoadingSites
           ? const Center(child: CircularProgressIndicator())
           : SingleChildScrollView(
-              // PC版スクロールバー操作用に右側のみ余白を確保
-              padding: const EdgeInsets.only(
-                left: 16.0,
-                top: 16.0,
-                right: 48.0,
-                bottom: 16.0,
-              ),
+              padding: const EdgeInsets.all(16.0),
               child: Column(
                 children: [
                   // --- 受注データ セクション ---
@@ -480,28 +625,11 @@ class _SearchPageState extends State<SearchPage> {
                     ),
                     child: Column(
                       children: [
-                        Row(
-                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                          children: [
-                            Container(
-                              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
-                              decoration: BoxDecoration(
-                                color: const Color(0xFFB3E5FC),
-                                borderRadius: BorderRadius.circular(4),
-                              ),
-                              child: const Text('受注データ', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 15)),
-                            ),
-                            ElevatedButton(
-                              onPressed: _searchOrders,
-                              style: ElevatedButton.styleFrom(
-                                backgroundColor: const Color(0xFF81D4FA),
-                                foregroundColor: Colors.black,
-                                shape: const StadiumBorder(),
-                                elevation: 1,
-                              ),
-                              child: const Text('検索開始', style: TextStyle(fontWeight: FontWeight.bold)),
-                            ),
-                          ],
+                        _buildSectionHeader(
+                          title: '受注データ',
+                          labelBgColor: const Color(0xFFB3E5FC),
+                          buttonBgColor: const Color(0xFF81D4FA),
+                          onPressed: _searchOrders,
                         ),
                         const SizedBox(height: 12),
                         Row(
@@ -527,38 +655,58 @@ class _SearchPageState extends State<SearchPage> {
                           labelText: '受注日を指定',
                           fromDate: _orderDateFrom,
                           toDate: _orderDateTo,
-                          onFromChanged: (val) => setState(() => _orderDateFrom = val),
-                          onToChanged: (val) => setState(() => _orderDateTo = val),
+                          onRangeChanged: (from, to) => setState(() {
+                            _orderDateFrom = from;
+                            _orderDateTo = to;
+                          }),
                           labelColor: const Color(0xFF3F51B5),
                         ),
                         _buildDateRangeSelector(
                           labelText: '希望納期を指定',
                           fromDate: _orderDueDateFrom,
                           toDate: _orderDueDateTo,
-                          onFromChanged: (val) => setState(() => _orderDueDateFrom = val),
-                          onToChanged: (val) => setState(() => _orderDueDateTo = val),
+                          onRangeChanged: (from, to) => setState(() {
+                            _orderDueDateFrom = from;
+                            _orderDueDateTo = to;
+                          }),
                           labelColor: const Color(0xFF3F51B5),
                         ),
                         const SizedBox(height: 8),
-                        // ★ 最短希望と状態ボタンを横並びに配置
+                        // ★ 最短希望・レンタル悩み中・状態ボタンを1行で横並びに配置
                         Row(
                           children: [
                             Expanded(
-                              child: Center(
+                              flex: 3,
+                              child: SizedBox(
+                                height: 36,
                                 child: FilterChip(
-                                  label: const Text('最短希望'),
+                                  label: const FittedBox(
+                                    fit: BoxFit.scaleDown,
+                                    child: Text(
+                                      '最短希望',
+                                      style: TextStyle(fontSize: 12),
+                                    ),
+                                  ),
                                   selected: _orderAsap,
                                   selectedColor: Colors.lightBlue.shade300,
                                   backgroundColor: Colors.white,
+                                  padding: const EdgeInsets.symmetric(horizontal: 4),
+                                  materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
                                   onSelected: (val) => setState(() => _orderAsap = val),
                                 ),
                               ),
                             ),
-                            const SizedBox(width: 8),
+                            const SizedBox(width: 6),
                             Expanded(
+                              flex: 4,
+                              child: _buildRentalUnsureButton(),
+                            ),
+                            const SizedBox(width: 6),
+                            Expanded(
+                              flex: 5,
                               child: _buildOrderLikeFilterButton(
                                 _orderLikeFilterMode,
-                                () => setState(() => _orderLikeFilterMode = (_orderLikeFilterMode + 1) % 4),
+                                () => setState(() => _orderLikeFilterMode = (_orderLikeFilterMode + 1) % 5),
                                 Colors.lightBlue.shade400,
                               ),
                             ),
@@ -596,28 +744,11 @@ class _SearchPageState extends State<SearchPage> {
                     ),
                     child: Column(
                       children: [
-                        Row(
-                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                          children: [
-                            Container(
-                              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
-                              decoration: BoxDecoration(
-                                color: const Color(0xFFFFCDD2),
-                                borderRadius: BorderRadius.circular(4),
-                              ),
-                              child: const Text('返却データ', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 15)),
-                            ),
-                            ElevatedButton(
-                              onPressed: _searchReturns,
-                              style: ElevatedButton.styleFrom(
-                                backgroundColor: const Color(0xFFEF9A9A),
-                                foregroundColor: Colors.black,
-                                shape: const StadiumBorder(),
-                                elevation: 1,
-                              ),
-                              child: const Text('検索開始', style: TextStyle(fontWeight: FontWeight.bold)),
-                            ),
-                          ],
+                        _buildSectionHeader(
+                          title: '返却データ',
+                          labelBgColor: const Color(0xFFFFCDD2),
+                          buttonBgColor: const Color(0xFFEF9A9A),
+                          onPressed: _searchReturns,
                         ),
                         const SizedBox(height: 12),
                         Row(
@@ -643,16 +774,20 @@ class _SearchPageState extends State<SearchPage> {
                           labelText: '連絡日を指定',
                           fromDate: _returnDateFrom,
                           toDate: _returnDateTo,
-                          onFromChanged: (val) => setState(() => _returnDateFrom = val),
-                          onToChanged: (val) => setState(() => _returnDateTo = val),
+                          onRangeChanged: (from, to) => setState(() {
+                            _returnDateFrom = from;
+                            _returnDateTo = to;
+                          }),
                           labelColor: Colors.red.shade800,
                         ),
                         _buildDateRangeSelector(
                           labelText: '返却希望日を指定',
                           fromDate: _returnEndDateFrom,
                           toDate: _returnEndDateTo,
-                          onFromChanged: (val) => setState(() => _returnEndDateFrom = val),
-                          onToChanged: (val) => setState(() => _returnEndDateTo = val),
+                          onRangeChanged: (from, to) => setState(() {
+                            _returnEndDateFrom = from;
+                            _returnEndDateTo = to;
+                          }),
                           labelColor: Colors.red.shade800,
                         ),
                         const SizedBox(height: 8),
@@ -674,7 +809,7 @@ class _SearchPageState extends State<SearchPage> {
                             Expanded(
                               child: _buildLikeFilterButton(
                                 _returnLikeFilterMode,
-                                () => setState(() => _returnLikeFilterMode = (_returnLikeFilterMode + 1) % 3),
+                                () => setState(() => _returnLikeFilterMode = (_returnLikeFilterMode + 1) % 4),
                                 Colors.red.shade300,
                               ),
                             ),
@@ -712,28 +847,11 @@ class _SearchPageState extends State<SearchPage> {
                     ),
                     child: Column(
                       children: [
-                        Row(
-                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                          children: [
-                            Container(
-                              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
-                              decoration: BoxDecoration(
-                                color: const Color(0xFFFFE082),
-                                borderRadius: BorderRadius.circular(4),
-                              ),
-                              child: const Text('故障／交換データ', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 15)),
-                            ),
-                            ElevatedButton(
-                              onPressed: _searchRepairs,
-                              style: ElevatedButton.styleFrom(
-                                backgroundColor: const Color(0xFFFFB74D),
-                                foregroundColor: Colors.black,
-                                shape: const StadiumBorder(),
-                                elevation: 1,
-                              ),
-                              child: const Text('検索開始', style: TextStyle(fontWeight: FontWeight.bold)),
-                            ),
-                          ],
+                        _buildSectionHeader(
+                          title: '故障／交換データ',
+                          labelBgColor: const Color(0xFFFFE082),
+                          buttonBgColor: const Color(0xFFFFB74D),
+                          onPressed: _searchRepairs,
                         ),
                         const SizedBox(height: 12),
                         Row(
@@ -759,16 +877,20 @@ class _SearchPageState extends State<SearchPage> {
                           labelText: '連絡日を指定',
                           fromDate: _repairContactDateFrom,
                           toDate: _repairContactDateTo,
-                          onFromChanged: (val) => setState(() => _repairContactDateFrom = val),
-                          onToChanged: (val) => setState(() => _repairContactDateTo = val),
+                          onRangeChanged: (from, to) => setState(() {
+                            _repairContactDateFrom = from;
+                            _repairContactDateTo = to;
+                          }),
                           labelColor: Colors.orange.shade900,
                         ),
                         _buildDateRangeSelector(
                           labelText: '希望日を指定',
                           fromDate: _repairPreferredDateFrom,
                           toDate: _repairPreferredDateTo,
-                          onFromChanged: (val) => setState(() => _repairPreferredDateFrom = val),
-                          onToChanged: (val) => setState(() => _repairPreferredDateTo = val),
+                          onRangeChanged: (from, to) => setState(() {
+                            _repairPreferredDateFrom = from;
+                            _repairPreferredDateTo = to;
+                          }),
                           labelColor: Colors.orange.shade900,
                         ),
                         const SizedBox(height: 12),
@@ -790,7 +912,7 @@ class _SearchPageState extends State<SearchPage> {
                             Expanded(
                               child: _buildLikeFilterButton(
                                 _repairLikeFilterMode,
-                                () => setState(() => _repairLikeFilterMode = (_repairLikeFilterMode + 1) % 3),
+                                () => setState(() => _repairLikeFilterMode = (_repairLikeFilterMode + 1) % 4),
                                 Colors.orange.shade700,
                               ),
                             ),

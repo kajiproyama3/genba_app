@@ -1,7 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'top_page.dart';
-import 'admin_top_page.dart';
 import 'admin_auth_page.dart';
 
 class HomePage extends StatefulWidget {
@@ -519,6 +518,7 @@ class _HomePageState extends State<HomePage> {
                                           _siteList.isEmpty
                                               ? 'データがありません'
                                               : '選択してください',
+                                          overflow: TextOverflow.ellipsis,
                                         ),
                                         items: _siteList.map((String site) {
                                           return DropdownMenuItem<String>(
@@ -584,11 +584,15 @@ class _HomePageState extends State<HomePage> {
                                                   ),
                                                 ),
                                                 SizedBox(width: 10),
-                                                Text(
-                                                  '読み込み中...',
-                                                  style: TextStyle(
-                                                    fontSize: 15,
-                                                    color: Colors.grey,
+                                                Expanded(
+                                                  child: Text(
+                                                    '読み込み中...',
+                                                    style: TextStyle(
+                                                      fontSize: 15,
+                                                      color: Colors.grey,
+                                                    ),
+                                                    overflow: TextOverflow.ellipsis,
+                                                    softWrap: false,
                                                   ),
                                                 ),
                                               ],
@@ -598,7 +602,10 @@ class _HomePageState extends State<HomePage> {
                                             child: DropdownButton<String>(
                                               value: _selectedInputUser,
                                               isExpanded: true,
-                                              hint: const Text('選択してください'),
+                                              hint: const Text(
+                                                '選択してください',
+                                                overflow: TextOverflow.ellipsis,
+                                              ),
                                               items: [
                                                 ..._siteManagerNames.map(
                                                   (String name) => DropdownMenuItem<String>(
@@ -619,6 +626,7 @@ class _HomePageState extends State<HomePage> {
                                                       color: Color(0xFF1A73E8),
                                                       fontWeight: FontWeight.w600,
                                                     ),
+                                                    overflow: TextOverflow.ellipsis,
                                                   ),
                                                 ),
                                               ],
@@ -693,11 +701,14 @@ class _HomePageState extends State<HomePage> {
                                           color: Colors.black,
                                         ),
                                       )
-                                    : const Text(
-                                        '発注_返却_故障/交換へ',
-                                        style: TextStyle(
-                                          fontSize: 16,
-                                          fontWeight: FontWeight.bold,
+                                    : const FittedBox(
+                                        fit: BoxFit.scaleDown,
+                                        child: Text(
+                                          '発注_返却_故障/交換へ',
+                                          style: TextStyle(
+                                            fontSize: 16,
+                                            fontWeight: FontWeight.bold,
+                                          ),
                                         ),
                                       ),
                               ),
@@ -747,11 +758,14 @@ class _HomePageState extends State<HomePage> {
                                         );
                                         _fetchSites();
                                       },
-                                child: const Text(
-                                  '管理者画面へ',
-                                  style: TextStyle(
-                                    fontSize: 16,
-                                    fontWeight: FontWeight.bold,
+                                child: const FittedBox(
+                                  fit: BoxFit.scaleDown,
+                                  child: Text(
+                                    '管理者画面へ',
+                                    style: TextStyle(
+                                      fontSize: 16,
+                                      fontWeight: FontWeight.bold,
+                                    ),
                                   ),
                                 ),
                               ),

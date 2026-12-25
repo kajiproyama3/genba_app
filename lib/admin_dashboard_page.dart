@@ -5,6 +5,7 @@ import 'search_page.dart';
 import 'admin_tasks_page.dart';
 import 'edit_order_page.dart';
 import 'edit_return_page.dart';
+import 'utils/date_time_format.dart';
 
 class AdminDashboardPage extends StatefulWidget {
   const AdminDashboardPage({super.key});
@@ -22,6 +23,13 @@ class _AdminDashboardPageState extends State<AdminDashboardPage> {
   List _orders = [];
   List _returns = [];
   bool _isLoading = true;
+
+  static const List<double> _grayscaleMatrix = <double>[
+    0.2126, 0.7152, 0.0722, 0, 0,
+    0.2126, 0.7152, 0.0722, 0, 0,
+    0.2126, 0.7152, 0.0722, 0, 0,
+    0,      0,      0,      1, 0,
+  ];
 
   @override
   void initState() {
@@ -76,7 +84,6 @@ class _AdminDashboardPageState extends State<AdminDashboardPage> {
           .from('orders')
           .select()
           .eq('site', siteName)
-          //.neq('operation_type', 'DELETE')
           .order('created_at', ascending: false)
           .limit(50);
 
@@ -86,19 +93,14 @@ class _AdminDashboardPageState extends State<AdminDashboardPage> {
           .from('returns')
           .select()
           .eq('site', siteName)
-          //.neq('operation_type', 'DELETE')
           .order('created_at', ascending: false)
           .limit(50);
 
       if (!mounted) return;
 
       setState(() {
-        _orders = (orderRes as List)
-            .where((item) => item['operation_type'] != 'DELETE')
-            .toList();
-        _returns = (returnRes as List)
-            .where((item) => item['operation_type'] != 'DELETE')
-            .toList();
+        _orders = orderRes as List;
+        _returns = returnRes as List;
         _isLoading = false;
       });
     } catch (e) {
@@ -195,6 +197,28 @@ class _AdminDashboardPageState extends State<AdminDashboardPage> {
     return '';
   }
 
+  Widget _buildCopyableText(
+    String text, {
+    TextStyle? style,
+    TextAlign? textAlign,
+    int? maxLines,
+  }) {
+    return SelectableText(
+      text,
+      style: style,
+      textAlign: textAlign,
+      maxLines: maxLines,
+      contextMenuBuilder: (context, editableTextState) {
+        return AdaptiveTextSelectionToolbar.buttonItems(
+          anchors: editableTextState.contextMenuAnchors,
+          buttonItems: editableTextState.contextMenuButtonItems
+              .where((item) => item.type == ContextMenuButtonType.copy)
+              .toList(),
+        );
+      },
+    );
+  }
+
   Widget _buildColoredCheckBox(bool isChecked) {
     return Container(
       width: 18,
@@ -219,7 +243,11 @@ class _AdminDashboardPageState extends State<AdminDashboardPage> {
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.center,
       children: [
-        Text(label, style: const TextStyle(fontSize: 11, color: Colors.black87)),
+        _buildCopyableText(
+          label,
+          style: const TextStyle(fontSize: 11, color: Colors.black87),
+          maxLines: 1,
+        ),
         const SizedBox(height: 2),
         _buildColoredCheckBox(isChecked),
       ],
@@ -231,7 +259,13 @@ class _AdminDashboardPageState extends State<AdminDashboardPage> {
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.center,
       children: [
-        Text(label, style: const TextStyle(fontSize: 13)),
+        Flexible(
+          child: _buildCopyableText(
+            label,
+            style: const TextStyle(fontSize: 13),
+            maxLines: 1,
+          ),
+        ),
         const SizedBox(width: 4),
         _buildColoredCheckBox(isChecked),
       ],
@@ -266,6 +300,79 @@ class _AdminDashboardPageState extends State<AdminDashboardPage> {
           fontSize: 11,
           fontWeight: FontWeight.bold,
           color: Colors.black87,
+        ),
+      ),
+    );
+  }
+
+  Widget _buildCancelledBadge(VoidCallback onTap) {
+    return GestureDetector(
+      onTap: onTap,
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+        decoration: BoxDecoration(
+          color: const Color(0xFFF8D2D7),
+          borderRadius: BorderRadius.circular(6),
+          border: Border.all(color: const Color(0xFFDD213A), width: 1.5),
+        ),
+        child: const Text(
+          'キャンセル済',
+          style: TextStyle(
+            fontSize: 12,
+            fontWeight: FontWeight.bold,
+            color: Color(0xFFDD213A),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _wrapCancelledCard({
+    required bool isCancelled,
+    required Widget child,
+    required VoidCallback onBadgeTap,
+  }) {
+    if (!isCancelled) return child;
+    return Stack(
+      children: [
+        Container(
+          padding: const EdgeInsets.all(8),
+          decoration: BoxDecoration(
+            color: const Color(0xFFD6D6D6),
+            borderRadius: BorderRadius.circular(6),
+          ),
+          child: ColorFiltered(
+            colorFilter: const ColorFilter.matrix(_grayscaleMatrix),
+            child: child,
+          ),
+        ),
+        Positioned(
+          top: 32,
+          right: 8,
+          child: _buildCancelledBadge(onBadgeTap),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildCardOpenButton({
+    required bool isCancelled,
+    required VoidCallback onTap,
+  }) {
+    if (isCancelled) return const SizedBox.shrink();
+    return Align(
+      alignment: Alignment.centerRight,
+      child: TextButton(
+        style: TextButton.styleFrom(
+          visualDensity: VisualDensity.compact,
+          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+          minimumSize: Size.zero,
+          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+        ),
+        onPressed: onTap,
+        child: const Text(
+          '詳細・編集 >',
+          style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold),
         ),
       ),
     );
@@ -392,10 +499,19 @@ class _AdminDashboardPageState extends State<AdminDashboardPage> {
                             itemCount: _orders.length,
                             separatorBuilder: (context, index) => const Divider(color: Colors.black),
                             itemBuilder: (context, index) {
-                              final item = _orders[index] as Map;
+                              final item = Map<String, dynamic>.from(_orders[index] as Map);
+                              final bool isCancelled = item['operation_type'] == 'DELETE';
+                              final orderDateTimeDisplay = formatDateWithCreatedAtTime(
+                                baseDateText: item['date']?.toString() ?? '',
+                                createdAtRaw: item['created_at']?.toString(),
+                              );
                               final timeTypeStr = item['due_time_type'];
                               final seq = item['site_seq'];
                               final seqDisplay = (seq != null) ? '$seq' : '--';
+                              final saleItem = item['item']?.toString() ?? '';
+                              final leaseItem = item['lease_item']?.toString().trim() ?? '';
+                              final bool hasLeaseItem = leaseItem.isNotEmpty;
+                              final bool isUnsureSale = item['is_unsure_sale'] == true;
                               final attachmentName = item['attachment_name']?.toString();
                               final hasAttachment = attachmentName != null && attachmentName.trim().isNotEmpty;
                               final int statusVal = item['status'] is int ? item['status'] : 1;
@@ -415,105 +531,163 @@ class _AdminDashboardPageState extends State<AdminDashboardPage> {
                                 'invoice_number',
                               ]);
 
-                              return InkWell(
-                                onTap: () => _checkAndNavigate(
-                                  table: 'orders',
-                                  id: item['id'],
-                                  destinationPage: EditOrderPage(orderId: item['id'], isManager: true),
-                                ),
-                                child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                    Row(
-                                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                                      children: [
-                                        Expanded(
-                                          child: Text('受注日：${item['date'] ?? '未設定'}', style: const TextStyle(fontSize: 13)),
+                              final Widget rowContent = Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Row(
+                                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                                    children: [
+                                      Expanded(
+                                        child: _buildCopyableText(
+                                          '受注日：$orderDateTimeDisplay',
+                                          style: const TextStyle(fontSize: 13),
                                         ),
+                                      ),
+                                      const SizedBox(width: 8),
+                                      Row(
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: [
+                                          _buildCopyableText(
+                                            '連番：$seqDisplay',
+                                            style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
+                                            maxLines: 1,
+                                          ),
+                                          const SizedBox(width: 8),
+                                          _buildStatusDisplayWidget(item['status']),
+                                        ],
+                                      ),
+                                    ],
+                                  ),
+                                  const SizedBox(height: 2),
+                                  _buildCopyableText(
+                                    '希望納期：${item['due'] ?? '未設定'}',
+                                    style: const TextStyle(fontSize: 13),
+                                  ),
+                                  const SizedBox(height: 8),
+                                  SingleChildScrollView(
+                                    scrollDirection: Axis.horizontal,
+                                    child: Row(
+                                      crossAxisAlignment: CrossAxisAlignment.start,
+                                      children: [
+                                        _buildVerticalCheckItem('朝一', _hasTimeType(timeTypeStr, '朝一')),
                                         const SizedBox(width: 8),
-                                        Row(
+                                        _buildVerticalCheckItem('午前', _hasTimeType(timeTypeStr, '午前')),
+                                        const SizedBox(width: 8),
+                                        _buildVerticalCheckItem('昼一', _hasTimeType(timeTypeStr, '昼一')),
+                                        const SizedBox(width: 8),
+                                        _buildVerticalCheckItem('午後', _hasTimeType(timeTypeStr, '午後')),
+                                        const SizedBox(width: 8),
+                                        _buildVerticalCheckItem('終日可', _hasTimeType(timeTypeStr, '終日可')),
+                                        const SizedBox(width: 8),
+                                        _buildVerticalCheckItem('時刻指定', _hasTimeType(timeTypeStr, '時刻指定')),
+                                        const SizedBox(width: 8),
+                                        Column(
                                           mainAxisSize: MainAxisSize.min,
                                           children: [
-                                            Text('連番：$seqDisplay', style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13)),
-                                            const SizedBox(width: 8),
-                                            _buildStatusDisplayWidget(item['status']),
+                                            _buildCopyableText(
+                                              '時刻',
+                                              style: const TextStyle(fontSize: 11, color: Colors.black87),
+                                              maxLines: 1,
+                                            ),
+                                            const SizedBox(height: 2),
+                                            _buildCopyableText(
+                                              _formatTime(item['due_time']),
+                                              style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold),
+                                              maxLines: 1,
+                                            ),
                                           ],
                                         ),
                                       ],
                                     ),
-                                    const SizedBox(height: 2),
-                                    Text('希望納期：${item['due'] ?? '未設定'}', style: const TextStyle(fontSize: 13)),
-                                    const SizedBox(height: 8),
-                                    SingleChildScrollView(
-                                      scrollDirection: Axis.horizontal,
-                                      child: Row(
-                                        crossAxisAlignment: CrossAxisAlignment.start,
-                                        children: [
-                                          _buildVerticalCheckItem('朝一', _hasTimeType(timeTypeStr, '朝一')),
-                                          const SizedBox(width: 8),
-                                          _buildVerticalCheckItem('午前', _hasTimeType(timeTypeStr, '午前')),
-                                          const SizedBox(width: 8),
-                                          _buildVerticalCheckItem('昼一', _hasTimeType(timeTypeStr, '昼一')),
-                                          const SizedBox(width: 8),
-                                          _buildVerticalCheckItem('午後', _hasTimeType(timeTypeStr, '午後')),
-                                          const SizedBox(width: 8),
-                                          _buildVerticalCheckItem('終日可', _hasTimeType(timeTypeStr, '終日可')),
-                                          const SizedBox(width: 8),
-                                          _buildVerticalCheckItem('時刻指定', _hasTimeType(timeTypeStr, '時刻指定')),
-                                          const SizedBox(width: 8),
-                                          Column(
-                                            mainAxisSize: MainAxisSize.min,
-                                            children: [
-                                              const Text('時刻', style: TextStyle(fontSize: 11, color: Colors.black87)),
-                                              const SizedBox(height: 2),
-                                              Text(_formatTime(item['due_time']), style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
-                                            ],
-                                          ),
-                                        ],
-                                      ),
+                                  ),
+                                  const SizedBox(height: 8),
+                                  Wrap(
+                                    spacing: 16,
+                                    runSpacing: 4,
+                                    crossAxisAlignment: WrapCrossAlignment.center,
+                                    children: [
+                                      _buildInlineCheckItem('最短希望：', item['fast'] == true),
+                                      _buildInlineCheckItem('悩み中：', isUnsureSale),
+                                    ],
+                                  ),
+                                  const SizedBox(height: 4),
+                                  _buildCopyableText(
+                                    '販売品名：$saleItem',
+                                    style: const TextStyle(fontSize: 13),
+                                  ),
+                                  if (hasLeaseItem) ...[
+                                    const SizedBox(height: 4),
+                                    _buildCopyableText(
+                                      'リース品名：$leaseItem',
+                                      style: const TextStyle(fontSize: 13),
                                     ),
-                                    const SizedBox(height: 8),
-                                    _buildInlineCheckItem('最短希望：', item['fast'] == true),
+                                  ],
+                                  const SizedBox(height: 4),
+                                  Wrap(
+                                    spacing: 16,
+                                    children: [
+                                      _buildInlineCheckItem('取りに行く：', item['pickup'] == true),
+                                      _buildInlineCheckItem('配達：', item['delivery'] == 'あり'),
+                                    ],
+                                  ),
+                                  const SizedBox(height: 4),
+                                  _buildCopyableText(
+                                    '場所：${item['place'] ?? ''}',
+                                    style: const TextStyle(fontSize: 13),
+                                  ),
+                                  if (isShipped) ...[
                                     const SizedBox(height: 4),
-                                    Text('品名：${item['item'] ?? ''}', style: const TextStyle(fontSize: 13), maxLines: 2, overflow: TextOverflow.ellipsis),
-                                    const SizedBox(height: 4),
-                                    Wrap(
-                                      spacing: 16,
+                                    Row(
                                       children: [
-                                        _buildInlineCheckItem('取りに行く：', item['pickup'] == true),
-                                        _buildInlineCheckItem('配達：', item['delivery'] == 'あり'),
+                                        Expanded(
+                                          child: _buildCopyableText(
+                                            '運送会社：${carrier.isNotEmpty ? carrier : '未設定'}',
+                                            style: const TextStyle(fontSize: 13),
+                                          ),
+                                        ),
+                                        const SizedBox(width: 12),
+                                        Expanded(
+                                          child: _buildCopyableText(
+                                            '追跡番号：${trackingNumber.isNotEmpty ? trackingNumber : '未設定'}',
+                                            style: const TextStyle(fontSize: 13),
+                                          ),
+                                        ),
                                       ],
                                     ),
-                                    const SizedBox(height: 4),
-                                    Text('場所：${item['place'] ?? ''}', style: const TextStyle(fontSize: 13), maxLines: 2, overflow: TextOverflow.ellipsis),
-                                    if (isShipped) ...[
-                                      const SizedBox(height: 4),
-                                      Row(
-                                        children: [
-                                          Expanded(
-                                            child: Text(
-                                              '運送会社：${carrier.isNotEmpty ? carrier : '未設定'}',
-                                              style: const TextStyle(fontSize: 13),
-                                              overflow: TextOverflow.ellipsis,
-                                            ),
-                                          ),
-                                          const SizedBox(width: 12),
-                                          Expanded(
-                                            child: Text(
-                                              '追跡番号：${trackingNumber.isNotEmpty ? trackingNumber : '未設定'}',
-                                              style: const TextStyle(fontSize: 13),
-                                              overflow: TextOverflow.ellipsis,
-                                            ),
-                                          ),
-                                        ],
-                                      ),
-                                    ],
-                                    if (hasAttachment) ...[
-                                      const SizedBox(height: 4),
-                                      Text('添付：$attachmentName', style: const TextStyle(fontSize: 13), overflow: TextOverflow.ellipsis),
-                                    ],
                                   ],
-                                ),
+                                  if (hasAttachment) ...[
+                                    const SizedBox(height: 4),
+                                    _buildCopyableText(
+                                      '添付：$attachmentName',
+                                      style: const TextStyle(fontSize: 13),
+                                    ),
+                                  ],
+                                  _buildCardOpenButton(
+                                    isCancelled: isCancelled,
+                                    onTap: () => _checkAndNavigate(
+                                      table: 'orders',
+                                      id: item['id'],
+                                      destinationPage: EditOrderPage(orderId: item['id'], isManager: true),
+                                    ),
+                                  ),
+                                ],
+                              );
+
+                              return _wrapCancelledCard(
+                                isCancelled: isCancelled,
+                                child: rowContent,
+                                onBadgeTap: () {
+                                  Navigator.push(
+                                    context,
+                                    MaterialPageRoute(
+                                      builder: (_) => EditOrderPage(
+                                        orderId: item['id'],
+                                        isManager: true,
+                                        isReadOnly: true,
+                                      ),
+                                    ),
+                                  );
+                                },
                               );
                             },
                           ),
@@ -522,7 +696,7 @@ class _AdminDashboardPageState extends State<AdminDashboardPage> {
                   const Text('最近の返却状況', style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
                   const SizedBox(height: 8),
                   Container(
-                    height: 240,
+                    height: 260,
                     width: double.infinity,
                     decoration: BoxDecoration(
                       color: const Color(0xFFFFF0F0),
@@ -536,67 +710,142 @@ class _AdminDashboardPageState extends State<AdminDashboardPage> {
                             itemCount: _returns.length,
                             separatorBuilder: (context, index) => const Divider(color: Colors.black),
                             itemBuilder: (context, index) {
-                              final item = _returns[index];
+                              final item = Map<String, dynamic>.from(_returns[index] as Map);
+                              final bool isCancelled = item['operation_type'] == 'DELETE';
+                              final contactDateTimeDisplay = formatDateWithCreatedAtTime(
+                                baseDateText: item['contact_date']?.toString() ?? '',
+                                createdAtRaw: item['created_at']?.toString(),
+                              );
+                              final returnTimeTypeStr = item['due_time_type'];
+                              final returnTimeVal = item['specified_time'];
                               final seq = item['site_seq'] ?? item['return_seq'];
                               final seqDisplay = (seq != null) ? '$seq' : '--';
                               final attachmentName = item['attachment_name']?.toString();
                               final hasAttachment = attachmentName != null && attachmentName.trim().isNotEmpty;
 
-                              return InkWell(
-                                onTap: () => _checkAndNavigate(
-                                  table: 'returns',
-                                  id: item['id'],
-                                  destinationPage: EditReturnPage(returnData: item, isManager: true),
-                                ),
-                                child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                    Row(
-                                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                                      children: [
-                                        Expanded(
-                                          child: Text('連絡日：${item['contact_date'] ?? '未設定'}', style: const TextStyle(fontSize: 13)),
+                              final Widget rowContent = Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Row(
+                                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                                    children: [
+                                      Expanded(
+                                        child: _buildCopyableText(
+                                          '連絡日：$contactDateTimeDisplay',
+                                          style: const TextStyle(fontSize: 13),
                                         ),
-                                        const SizedBox(width: 8),
-                                        Row(
+                                      ),
+                                      const SizedBox(width: 8),
+                                      Row(
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: [
+                                          _buildCopyableText(
+                                            '連番：$seqDisplay',
+                                            style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
+                                            maxLines: 1,
+                                          ),
+                                          const SizedBox(width: 8),
+                                          _buildStatusDisplayWidget(item['status']),
+                                        ],
+                                      ),
+                                    ],
+                                  ),
+                                  const SizedBox(height: 2),
+                                  _buildCopyableText(
+                                    '返却希望日：${item['end_date'] ?? '未設定'}',
+                                    style: const TextStyle(fontSize: 13),
+                                  ),
+                                  const SizedBox(height: 8),
+                                  SingleChildScrollView(
+                                    scrollDirection: Axis.horizontal,
+                                    child: Row(
+                                      crossAxisAlignment: CrossAxisAlignment.start,
+                                      children: [
+                                        _buildVerticalCheckItem('午前', _hasTimeType(returnTimeTypeStr, '午前')),
+                                        const SizedBox(width: 10),
+                                        _buildVerticalCheckItem('午後', _hasTimeType(returnTimeTypeStr, '午後')),
+                                        const SizedBox(width: 10),
+                                        _buildVerticalCheckItem('時刻指定', _hasTimeType(returnTimeTypeStr, '時刻指定')),
+                                        const SizedBox(width: 10),
+                                        Column(
                                           mainAxisSize: MainAxisSize.min,
                                           children: [
-                                            Text('連番：$seqDisplay', style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13)),
-                                            const SizedBox(width: 8),
-                                            _buildStatusDisplayWidget(item['status']),
+                                            _buildCopyableText(
+                                              '時刻',
+                                              style: const TextStyle(fontSize: 11, color: Colors.black87),
+                                              maxLines: 1,
+                                            ),
+                                            const SizedBox(height: 2),
+                                            _buildCopyableText(
+                                              _formatTime(returnTimeVal),
+                                              style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold),
+                                              maxLines: 1,
+                                            ),
                                           ],
                                         ),
                                       ],
                                     ),
-                                    const SizedBox(height: 2),
-                                    Text('返却希望日：${item['end_date'] ?? '未設定'}', style: const TextStyle(fontSize: 13)),
+                                  ),
+                                  const SizedBox(height: 8),
+                                  _buildInlineCheckItem('最短希望：', item['fast'] == true),
+                                  const SizedBox(height: 4),
+                                  _buildCopyableText(
+                                    '品名：${item['item'] ?? ''}',
+                                    style: const TextStyle(fontSize: 13),
+                                  ),
+                                  const SizedBox(height: 4),
+                                  _buildCopyableText(
+                                    '場所：${item['place'] ?? ''}',
+                                    style: const TextStyle(fontSize: 13),
+                                  ),
+                                  const SizedBox(height: 8),
+                                  SingleChildScrollView(
+                                    scrollDirection: Axis.horizontal,
+                                    child: Row(
+                                      children: [
+                                        _buildVerticalCheckItem('現場引取', (item['site_pickup'] ?? item['pickup']) == true),
+                                        const SizedBox(width: 12),
+                                        _buildVerticalCheckItem('直接返却', item['direct_return'] == true),
+                                        const SizedBox(width: 12),
+                                        _buildVerticalCheckItem('浜町', item['hamacho'] == true),
+                                        const SizedBox(width: 12),
+                                        _buildVerticalCheckItem('大正', item['taisho'] == true),
+                                      ],
+                                    ),
+                                  ),
+                                  if (hasAttachment) ...[
                                     const SizedBox(height: 4),
-                                    _buildInlineCheckItem('最短希望：', item['fast'] == true),
-                                    const SizedBox(height: 4),
-                                    Text('品名：${item['item'] ?? ''}', style: const TextStyle(fontSize: 13), maxLines: 2, overflow: TextOverflow.ellipsis),
-                                    const SizedBox(height: 4),
-                                    Text('場所：${item['place'] ?? ''}', style: const TextStyle(fontSize: 13), maxLines: 2, overflow: TextOverflow.ellipsis),
-                                    const SizedBox(height: 8),
-                                    SingleChildScrollView(
-                                      scrollDirection: Axis.horizontal,
-                                      child: Row(
-                                        children: [
-                                          _buildVerticalCheckItem('現場引取', (item['site_pickup'] ?? item['pickup']) == true),
-                                          const SizedBox(width: 12),
-                                          _buildVerticalCheckItem('直接返却', item['direct_return'] == true),
-                                          const SizedBox(width: 12),
-                                          _buildVerticalCheckItem('浜町', item['hamacho'] == true),
-                                          const SizedBox(width: 12),
-                                          _buildVerticalCheckItem('大正', item['taisho'] == true),
-                                        ],
+                                    _buildCopyableText(
+                                      '添付：$attachmentName',
+                                      style: const TextStyle(fontSize: 13),
+                                    ),
+                                  ],
+                                  _buildCardOpenButton(
+                                    isCancelled: isCancelled,
+                                    onTap: () => _checkAndNavigate(
+                                      table: 'returns',
+                                      id: item['id'],
+                                      destinationPage: EditReturnPage(returnData: item, isManager: true),
+                                    ),
+                                  ),
+                                ],
+                              );
+
+                              return _wrapCancelledCard(
+                                isCancelled: isCancelled,
+                                child: rowContent,
+                                onBadgeTap: () {
+                                  Navigator.push(
+                                    context,
+                                    MaterialPageRoute(
+                                      builder: (_) => EditReturnPage(
+                                        returnData: item,
+                                        isManager: true,
+                                        isReadOnly: true,
                                       ),
                                     ),
-                                    if (hasAttachment) ...[
-                                      const SizedBox(height: 4),
-                                      Text('添付：$attachmentName', style: const TextStyle(fontSize: 13), overflow: TextOverflow.ellipsis),
-                                    ],
-                                  ],
-                                ),
+                                  );
+                                },
                               );
                             },
                           ),

@@ -9,12 +9,16 @@ import 'package:file_picker/file_picker.dart';
 import 'dart:convert';
 import 'dart:io';
 
+typedef ManagerRow = Map<String, dynamic>;
+
 class AddRepairPage extends StatefulWidget {
   final Map<String, dynamic> siteData;
+  final String? inputUserName;
 
   const AddRepairPage({
     super.key,
     required this.siteData,
+    this.inputUserName,
   });
 
   @override
@@ -52,6 +56,15 @@ class _AddRepairPageState extends State<AddRepairPage> {
     _placeController = TextEditingController();
 
     _fetchNextSeq();
+  }
+
+  /// Chatworkメンション対象可否判定
+  /// 空文字・未登録、または末尾が '999' の場合はメンション対象外
+  bool _shouldMentionChatworkId(String cwId) {
+    final trimmed = cwId.trim();
+    if (trimmed.isEmpty) return false;
+    if (trimmed.endsWith('999')) return false;
+    return true;
   }
 
   // 現場ごとの最新連番の取得（sitesテーブルの repair_seq を参照）
@@ -476,7 +489,7 @@ class _AddRepairPageState extends State<AddRepairPage> {
                 ),
                 const SizedBox(width: 12),
                 Text(
-                  '${_selectedFiles.length} / $maxAttachmentCount 件選択中',
+                  '${_selectedFiles.length} /$maxAttachmentCount 件選択中',
                   style: const TextStyle(fontSize: 12, color: Colors.black54),
                 ),
               ],
@@ -569,24 +582,26 @@ class _AddRepairPageState extends State<AddRepairPage> {
       }
     }
 
-    List<Map<String, dynamic>> matchedManagers = [];
+    List<ManagerRow> matchedManagers = [];
     if (matchedManagerIds.isNotEmpty) {
       final managersRes = await _supabase
           .from('messaging_managers')
           .select()
           .inFilter('id', matchedManagerIds.toList());
-      matchedManagers = List<Map<String, dynamic>>.from(managersRes);
+      matchedManagers = (managersRes as List)
+          .map((e) => ManagerRow.from(e as Map))
+          .toList();
     }
 
-    // 合致する担当者がいなければメンションなし
+    // 合致する担当者かつ有効ID（空・末尾999以外）のみメンション付与
     final StringBuffer mentionsBuffer = StringBuffer();
     final Set<String> addedChatworkIds = {};
     for (final mgr in matchedManagers) {
       final cwId = mgr['chatwork_id']?.toString().trim() ?? '';
       final mgrName = mgr['manager_name']?.toString().trim() ?? '';
-      if (cwId.isNotEmpty && !addedChatworkIds.contains(cwId)) {
+      if (_shouldMentionChatworkId(cwId) && !addedChatworkIds.contains(cwId)) {
         addedChatworkIds.add(cwId);
-        mentionsBuffer.writeln('[To:$cwId]担当者（$mgrName）');
+        mentionsBuffer.writeln('[To:$cwId]故障/交換担当者（$mgrName）');
       }
     }
 
@@ -659,6 +674,14 @@ class _AddRepairPageState extends State<AddRepairPage> {
       final String ipAddress = await _getIpAddress();
       final String userAgent = _getUserAgent();
 
+      final String rawInputUser =
+          (widget.inputUserName != null && widget.inputUserName!.trim().isNotEmpty)
+              ? widget.inputUserName!.trim()
+              : (widget.siteData['input_user_name']?.toString().trim() ?? '');
+      final String? normalizedInputUser =
+          rawInputUser.isNotEmpty ? rawInputUser : null;
+      final String displayInputUser = normalizedInputUser ?? '未設定';
+
       final List<String> uploadedUrls = [];
       final List<String> uploadedNames = [];
 
@@ -706,7 +729,7 @@ class _AddRepairPageState extends State<AddRepairPage> {
         'is_repair': _isRepair,
         'is_return': _isReturn,
         'status': 1,
-        'admin_name': null,
+        'admin_name': normalizedInputUser,
         'attachment_url': attachmentUrl,
         'attachment_name': attachmentName,
         'client_id': clientId,
@@ -725,7 +748,6 @@ class _AddRepairPageState extends State<AddRepairPage> {
             .eq('name', _siteName);
       }
 
-      // Chatwork通知（最短希望の表記を「最短希望：あり/なし」に統一）
       final String fastNotice = _isFast ? '最短希望：あり' : '最短希望：なし';
       final List<String> types = [];
       if (_isExchange) types.add('交換');
@@ -736,17 +758,18 @@ class _AddRepairPageState extends State<AddRepairPage> {
       final String attachmentNotice = uploadedNames.isEmpty
           ? ''
           : (uploadedNames.length == 1
-              ? '\n添付あり: ${uploadedNames.first}'
-              : '\n添付あり（${uploadedNames.length}件）:\n${uploadedNames.join('\n')}');
+              ? '添付あり: ${uploadedNames.first}'
+              : '添付あり（${uploadedNames.length}件）:\n${uploadedNames.join('\n')}');
 
       final String notificationBody =
           "現場：$_siteName\n"
+          "入力者：$displayInputUser\n"
           "連番：${_nextSeq ?? ''}\n"
           "品名・症状：${_itemController.text.trim()}\n"
           "希望日：${_preferredDate != null ? dateFormat.format(_preferredDate!) : '未指定'}\n"
           "区分：$typeText\n"
-          "$fastNotice"
-          "$attachmentNotice\n";
+          "$fastNotice\n"
+          "$attachmentNotice";
 
       await _sendRepairChatworkNotification(
         title: '故障／交換依頼通知',
@@ -755,7 +778,7 @@ class _AddRepairPageState extends State<AddRepairPage> {
 
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text("故障／交換依頼を登録し、Chatworkへ通知を送信しました")),
+          const SnackBar(content: Text("故障／交換依頼を登録し、Chatwork通知を送信しました")),
         );
         Navigator.pop(context, true);
       }

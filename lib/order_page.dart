@@ -1,5 +1,4 @@
 import 'package:flutter/material.dart';
-import 'package:intl/intl.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:speech_to_text/speech_to_text.dart' as stt;
 import 'package:shared_preferences/shared_preferences.dart';
@@ -12,6 +11,9 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'helper/web_speech_helper.dart';
+
+typedef JsonMap = Map<String, dynamic>;
+typedef JsonList = List<JsonMap>;
 
 class OrderPage extends StatefulWidget {
   final String siteName;
@@ -38,6 +40,7 @@ class _OrderPageState extends State<OrderPage> {
   bool isFast = false;
   bool isPickup = false;
   bool isDelivery = false;
+  bool isUnsureSale = false;
 
   int? displayNextSeq;
 
@@ -48,13 +51,16 @@ class _OrderPageState extends State<OrderPage> {
   TimeOfDay? selectedSpecificTime;
 
   late final TextEditingController itemController;
+  late final TextEditingController leaseItemController;
   late final TextEditingController placeController;
   late final TextEditingController timeTextController;
 
   final FocusNode itemFocusNode = FocusNode();
+  final FocusNode leaseItemFocusNode = FocusNode();
 
   late stt.SpeechToText _speech;
   bool _isListening = false;
+  String? _listeningTarget;
   bool _isLoading = false;
 
   @override
@@ -62,10 +68,12 @@ class _OrderPageState extends State<OrderPage> {
     super.initState();
     orderDate = DateTime.now();
     itemController = TextEditingController();
+    leaseItemController = TextEditingController();
     placeController = TextEditingController();
     timeTextController = TextEditingController();
 
     itemFocusNode.addListener(_onFocusChange);
+    leaseItemFocusNode.addListener(_onFocusChange);
 
     if (!kIsWeb) {
       _speech = stt.SpeechToText();
@@ -115,26 +123,38 @@ class _OrderPageState extends State<OrderPage> {
     }
   }
 
-  void _onFocusChange() {
-    if (!itemFocusNode.hasFocus && _isListening) {
-      if (kIsWeb) {
-        WebSpeechHelper.stop();
-      } else {
-        _speech.stop();
-      }
+  void _stopSpeechRecognition() {
+    if (kIsWeb) {
+      WebSpeechHelper.stop();
+    } else {
+      _speech.stop();
+    }
+    if (mounted) {
       setState(() {
         _isListening = false;
+        _listeningTarget = null;
       });
+    }
+  }
+
+  void _onFocusChange() {
+    final bool hasAnyTextFocus =
+        itemFocusNode.hasFocus || leaseItemFocusNode.hasFocus;
+    if (!hasAnyTextFocus && _isListening) {
+      _stopSpeechRecognition();
     }
   }
 
   @override
   void dispose() {
     itemFocusNode.removeListener(_onFocusChange);
+    leaseItemFocusNode.removeListener(_onFocusChange);
     itemController.dispose();
+    leaseItemController.dispose();
     placeController.dispose();
     timeTextController.dispose();
     itemFocusNode.dispose();
+    leaseItemFocusNode.dispose();
     super.dispose();
   }
 
@@ -171,40 +191,66 @@ class _OrderPageState extends State<OrderPage> {
     return 'Windows/Native App';
   }
 
-  void _insertTextAtCursor(String insertedText, int start, int end, String baseText) {
+  void _insertTextAtCursor(
+    TextEditingController targetController,
+    String insertedText,
+    int start,
+    int end,
+    String baseText,
+  ) {
     final textBefore = baseText.substring(0, start);
     final textAfter = baseText.substring(end);
     final newText = '$textBefore$insertedText$textAfter';
     final newCursorPos = start + insertedText.length;
 
-    itemController.value = TextEditingValue(
+    targetController.value = TextEditingValue(
       text: newText,
       selection: TextSelection.collapsed(offset: newCursorPos),
     );
   }
 
-  void _listen() async {
-    itemFocusNode.requestFocus();
+  void _listenForTarget(String targetKey) async {
+    final bool isLease = targetKey == 'lease';
+    final TextEditingController targetController =
+        isLease ? leaseItemController : itemController;
+    final FocusNode targetFocusNode =
+        isLease ? leaseItemFocusNode : itemFocusNode;
 
-    final currentText = itemController.text;
-    final selection = itemController.selection;
+    targetFocusNode.requestFocus();
+
+    final currentText = targetController.text;
+    final selection = targetController.selection;
     final start = selection.start >= 0 ? selection.start : currentText.length;
     final end = selection.end >= 0 ? selection.end : currentText.length;
 
-    if (!_isListening) {
+    if (!_isListening || _listeningTarget != targetKey) {
+      if (_isListening) {
+        if (kIsWeb) {
+          WebSpeechHelper.stop();
+        } else {
+          _speech.stop();
+        }
+      }
+
       if (kIsWeb) {
-        setState(() => _isListening = true);
+        setState(() {
+          _isListening = true;
+          _listeningTarget = targetKey;
+        });
         WebSpeechHelper.start(
           onResult: (text) {
-            if (mounted) {
+            if (mounted && _isListening && _listeningTarget == targetKey) {
               setState(() {
-                _insertTextAtCursor(text, start, end, currentText);
+                _insertTextAtCursor(targetController, text, start, end, currentText);
               });
             }
           },
           onError: (err) {
             if (mounted) {
-              setState(() => _isListening = false);
+              setState(() {
+                _isListening = false;
+                _listeningTarget = null;
+              });
             }
           },
         );
@@ -226,17 +272,30 @@ class _OrderPageState extends State<OrderPage> {
 
       bool available = await _speech.initialize(
         onError: (val) {
-          if (mounted) setState(() => _isListening = false);
+          if (mounted) {
+            setState(() {
+              _isListening = false;
+              _listeningTarget = null;
+            });
+          }
         },
         onStatus: (val) {
           if (val == 'done' || val == 'notListening') {
-            if (mounted) setState(() => _isListening = false);
+            if (mounted) {
+              setState(() {
+                _isListening = false;
+                _listeningTarget = null;
+              });
+            }
           }
         },
       );
 
       if (available) {
-        setState(() => _isListening = true);
+        setState(() {
+          _isListening = true;
+          _listeningTarget = targetKey;
+        });
         _speech.listen(
           localeId: 'ja_JP',
           listenFor: const Duration(seconds: 30),
@@ -245,19 +304,22 @@ class _OrderPageState extends State<OrderPage> {
           cancelOnError: true,
           listenMode: stt.ListenMode.dictation,
           onResult: (val) {
-            setState(() {
-              _insertTextAtCursor(val.recognizedWords, start, end, currentText);
-            });
+            if (mounted && _isListening && _listeningTarget == targetKey) {
+              setState(() {
+                _insertTextAtCursor(
+                  targetController,
+                  val.recognizedWords,
+                  start,
+                  end,
+                  currentText,
+                );
+              });
+            }
           },
         );
       }
     } else {
-      if (kIsWeb) {
-        WebSpeechHelper.stop();
-      } else {
-        _speech.stop();
-      }
-      setState(() => _isListening = false);
+      _stopSpeechRecognition();
     }
   }
 
@@ -759,6 +821,9 @@ class _OrderPageState extends State<OrderPage> {
           ? timeTextController.text.trim()
           : '';
 
+      final String saleItemText = itemController.text.trim();
+      final String leaseItemText = leaseItemController.text.trim();
+
       await supabase.from('orders').insert({
         'site': widget.siteName,
         'site_seq': newSeq,
@@ -767,7 +832,9 @@ class _OrderPageState extends State<OrderPage> {
         'due_time_type': dueTimeType,
         'due_time': dueTime,
         'fast': isFast,
-        'item': itemController.text.trim(),
+        'item': saleItemText,
+        'lease_item': leaseItemText,
+        'is_unsure_sale': isUnsureSale,
         'pickup': isPickup,
         'delivery': isDelivery ? 'あり' : '',
         'place': placeController.text.trim(),
@@ -790,11 +857,22 @@ class _OrderPageState extends State<OrderPage> {
               ? '添付あり: ${uploadedNames.first}'
               : '添付あり（${uploadedNames.length}件）:\n${uploadedNames.join('\n')}');
 
+      // ★ リース品名が入っている場合は、悩み中のチェック有無に関わらず「あり／なし」を通知へ含める
+      final bool hasLeaseItem = leaseItemText.isNotEmpty;
+      final String leaseLine = hasLeaseItem
+          ? "リース品名：$leaseItemText\n"
+          : "";
+      final String unsureLine = (hasLeaseItem || isUnsureSale)
+          ? "レンタルか販売で悩み中：${isUnsureSale ? 'あり' : 'なし'}\n"
+          : "";
+
       final String notificationBody =
           "現場：${widget.siteName}\n"
           "入力者：$displayInputUser\n"
           "連番：$newSeq\n"
-          "品名：${itemController.text.trim()}\n"
+          "販売品名：$saleItemText\n"
+          "$leaseLine"
+          "$unsureLine"
           "希望納期：$formattedDueDate $dueTimeType $dueTime\n"
           "最短希望：${isFast ? 'あり' : 'なし'}\n"
           "$attachmentNotice";
@@ -819,13 +897,15 @@ class _OrderPageState extends State<OrderPage> {
         }
       }
 
-      List<Map<String, dynamic>> matchedManagers = [];
+      JsonList matchedManagers = [];
       if (matchedManagerIds.isNotEmpty) {
         final managersRes = await supabase
             .from('messaging_managers')
             .select()
             .inFilter('id', matchedManagerIds.toList());
-        matchedManagers = List<Map<String, dynamic>>.from(managersRes);
+        matchedManagers = (managersRes as List)
+            .map((e) => JsonMap.from(e as Map))
+            .toList();
       }
 
       final StringBuffer mentionsBuffer = StringBuffer();
@@ -1019,7 +1099,8 @@ class _OrderPageState extends State<OrderPage> {
                       ],
                     ),
 
-                    const Text("品名"),
+                    const Text("販売品名"),
+                    const SizedBox(height: 4),
                     TextField(
                       controller: itemController,
                       focusNode: itemFocusNode,
@@ -1027,11 +1108,61 @@ class _OrderPageState extends State<OrderPage> {
                       keyboardType: TextInputType.multiline,
                       decoration: InputDecoration(
                         border: const OutlineInputBorder(),
+                        filled: true,
+                        fillColor: Colors.white,
                         hintText: "例：防炎シート 10枚",
                         suffixIcon: IconButton(
-                          icon: Icon(_isListening ? Icons.mic : Icons.mic_none),
-                          color: _isListening ? Colors.red : Colors.grey,
-                          onPressed: _listen,
+                          icon: Icon(
+                            (_isListening && _listeningTarget == 'sale')
+                                ? Icons.mic
+                                : Icons.mic_none,
+                          ),
+                          color: (_isListening && _listeningTarget == 'sale')
+                              ? Colors.red
+                              : Colors.grey,
+                          onPressed: () => _listenForTarget('sale'),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 14),
+
+                    Row(
+                      crossAxisAlignment: CrossAxisAlignment.center,
+                      children: [
+                        const Expanded(
+                          child: Text(
+                            "リース品名 ：レンタルか販売で、悩んだら右の箱に☑を入れて下さい",
+                            style: TextStyle(fontSize: 13),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Checkbox(
+                          value: isUnsureSale,
+                          onChanged: (v) => setState(() => isUnsureSale = v ?? false),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 4),
+                    TextField(
+                      controller: leaseItemController,
+                      focusNode: leaseItemFocusNode,
+                      maxLines: null,
+                      keyboardType: TextInputType.multiline,
+                      decoration: InputDecoration(
+                        border: const OutlineInputBorder(),
+                        filled: true,
+                        fillColor: Colors.white,
+                        hintText: "例：足場材・重機など",
+                        suffixIcon: IconButton(
+                          icon: Icon(
+                            (_isListening && _listeningTarget == 'lease')
+                                ? Icons.mic
+                                : Icons.mic_none,
+                          ),
+                          color: (_isListening && _listeningTarget == 'lease')
+                              ? Colors.red
+                              : Colors.grey,
+                          onPressed: () => _listenForTarget('lease'),
                         ),
                       ),
                     ),
